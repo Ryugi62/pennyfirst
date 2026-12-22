@@ -1,0 +1,50 @@
+type Child = Node | string | null | false | undefined;
+type Props = Record<string, string | boolean | ((event: Event) => void) | undefined>;
+
+/** Creates an element. Text always goes in as text, never as HTML. */
+export function h(tag: string, props: Props = {}, ...children: Child[]): HTMLElement {
+  const element = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value === "function") element.addEventListener(key, value);
+    else if (value === true) element.setAttribute(key, "");
+    else if (typeof value === "string") element.setAttribute(key, value);
+  }
+  element.append(...children.filter((c): c is Node | string => c != null && c !== false));
+  return element;
+}
+
+export const link = (href: string, text: string) =>
+  h("a", href.startsWith("#") ? { href } : { href, target: "_blank", rel: "noopener" }, text);
+
+/** A button that shows progress while its work runs, and the error if it fails. */
+export function action(
+  label: string,
+  busy: string,
+  run: () => Promise<void>,
+  kind: "primary" | "plain" = "plain",
+): HTMLElement {
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const button = h(
+    "button",
+    {
+      type: "button",
+      class: kind,
+      click: async () => {
+        button.setAttribute("disabled", "");
+        button.textContent = busy;
+        problem.hidden = true;
+        try {
+          await run();
+        } catch (error) {
+          problem.textContent = (error as Error).message;
+          problem.hidden = false;
+        } finally {
+          button.removeAttribute("disabled");
+          button.textContent = label;
+        }
+      },
+    },
+    label,
+  );
+  return h("div", { class: "action" }, button, problem);
+}
