@@ -41,6 +41,7 @@ export function action(
           problem.replaceChildren((error as Error).message);
           if (error instanceof UnclearError) problem.append(" ", link(error.url, "Look it up"));
           problem.hidden = false;
+          problem.scrollIntoView({ block: "nearest" });
         } finally {
           button.removeAttribute("disabled");
           button.textContent = label;
