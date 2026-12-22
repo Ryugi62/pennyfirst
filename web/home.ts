@@ -63,7 +63,7 @@ function demoButton(): HTMLElement {
     { class: "start" },
     action("Run it with test money", "Setting up…", start, "primary"),
     step,
-    h("p", { class: "note" }, "Takes about 30 seconds. No wallet needed, and every payment is a real testnet transaction."),
+    h("p", { class: "note" }, "Takes about 30 seconds, longer when others run it at the same time. No wallet needed, and every payment is a real testnet transaction."),
   );
 }
 

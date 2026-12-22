@@ -1,4 +1,4 @@
-import { Keypair, contract } from "@stellar/stellar-sdk";
+import { Keypair, contract, rpc } from "@stellar/stellar-sdk";
 import { CONTRACT_ID, PASSPHRASE, RPC_URL } from "./network.ts";
 
 export enum State {
@@ -75,22 +75,22 @@ export class Pennyfirst {
   }
 
   open(args: Parameters<Methods["open"]>[0]) {
-    return send(this.client.open(args));
+    return send(() => this.client.open(args));
   }
   confirm(batch: bigint, index: number, to: string, code: Uint8Array) {
-    return send(this.client.confirm({ batch, index, to, code }));
+    return send(() => this.client.confirm({ batch, index, to, code }));
   }
   repoint(batch: bigint, index: number, to: string, code: Uint8Array) {
-    return send(this.client.repoint({ batch, index, to, code }));
+    return send(() => this.client.repoint({ batch, index, to, code }));
   }
   retry(batch: bigint, index: number) {
-    return send(this.client.retry({ batch, index }));
+    return send(() => this.client.retry({ batch, index }));
   }
   amend(batch: bigint, index: number, payee: NewPayout) {
-    return send(this.client.amend({ batch, index, payee }));
+    return send(() => this.client.amend({ batch, index, payee }));
   }
   reclaim(batch: bigint) {
-    return send(this.client.reclaim({ batch }));
+    return send(() => this.client.reclaim({ batch }));
   }
   batch(batch: bigint) {
     return read(this.client.batch({ batch }));
@@ -104,14 +104,30 @@ async function read<T>(call: Promise<contract.AssembledTransaction<contract.Resu
   return explain(async () => (await call).result.unwrap());
 }
 
+/** Enough for a dozen people pressing at once: each ledger lets one of them through. */
+const MAX_ATTEMPTS = 12;
+
+/**
+ * Signs and submits a call. A transaction names the storage it will touch before
+ * it runs, and `open` touches the next batch number. When two people open at the
+ * same moment, the second one fails on the ledger. A failed transaction moves no
+ * money, so it is safe to build it again on the new state. One whose outcome is
+ * unknown is never sent again.
+ */
 async function send<T>(
-  call: Promise<contract.AssembledTransaction<contract.Result<T>>>,
+  call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
 ): Promise<Sent<T>> {
   return explain(async () => {
-    const tx = await call;
-    tx.result.unwrap(); // a call that fails in simulation is never submitted
-    const sent = await tx.signAndSend();
-    return { value: sent.result.unwrap(), hash: sent.sendTransactionResponse!.hash };
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const tx = await call();
+      tx.result.unwrap(); // a call that fails in simulation is never submitted
+      const sent = await tx.signAndSend();
+      if (sent.getTransactionResponse?.status !== rpc.Api.GetTransactionStatus.FAILED) {
+        return { value: sent.result.unwrap(), hash: sent.sendTransactionResponse!.hash };
+      }
+      await new Promise((r) => setTimeout(r, Math.random() * 2_000));
+    }
+    throw new Error("Many people are using this contract right now. No money moved. Please try again.");
   });
 }
 
