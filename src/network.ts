@@ -10,6 +10,7 @@ import {
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
+import { patiently } from "./busy.ts";
 import deployment from "../deployments/testnet.json" with { type: "json" };
 
 export const PASSPHRASE = Networks.TESTNET;
@@ -80,10 +81,12 @@ export function addToken(account: Keypair, asset: Asset): Promise<string> {
 /** The asset behind a token contract, read from the contract's own name. */
 export async function assetOf(token: string): Promise<Asset> {
   if (token === assetContract(Asset.native())) return Asset.native();
-  const client = await contract.Client.from<{
-    name: () => Promise<contract.AssembledTransaction<string>>;
-  }>({ contractId: token, networkPassphrase: PASSPHRASE, rpcUrl: RPC_URL });
-  const asset = parseAsset((await client.name()).result);
+  const asset = await patiently(async () => {
+    const client = await contract.Client.from<{
+      name: () => Promise<contract.AssembledTransaction<string>>;
+    }>({ contractId: token, networkPassphrase: PASSPHRASE, rpcUrl: RPC_URL });
+    return parseAsset((await client.name()).result);
+  });
   if (assetContract(asset) !== token) throw new Error("This token is not a Stellar asset.");
   return asset;
 }

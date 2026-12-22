@@ -1,4 +1,5 @@
-import { Keypair, contract, rpc } from "@stellar/stellar-sdk";
+import { Keypair, TransactionBuilder, contract, rpc, xdr } from "@stellar/stellar-sdk";
+import { patiently } from "./busy.ts";
 import { CONTRACT_ID, PASSPHRASE, RPC_URL } from "./network.ts";
 
 export enum State {
@@ -65,12 +66,14 @@ export class Pennyfirst {
   private constructor(private readonly client: contract.Client & Methods) {}
 
   static async connect(signer?: Keypair): Promise<Pennyfirst> {
-    const client = await contract.Client.from<Methods>({
-      contractId: CONTRACT_ID,
-      networkPassphrase: PASSPHRASE,
-      rpcUrl: RPC_URL,
-      ...(signer && { publicKey: signer.publicKey(), signTransaction: signer }),
-    });
+    const client = await patiently(() =>
+      contract.Client.from<Methods>({
+        contractId: CONTRACT_ID,
+        networkPassphrase: PASSPHRASE,
+        rpcUrl: RPC_URL,
+        ...(signer && { publicKey: signer.publicKey(), signTransaction: signer }),
+      }),
+    );
     return new Pennyfirst(client);
   }
 
@@ -93,15 +96,18 @@ export class Pennyfirst {
     return send(() => this.client.reclaim({ batch }));
   }
   batch(batch: bigint) {
-    return read(this.client.batch({ batch }));
+    return read(() => this.client.batch({ batch }));
   }
   payouts(batch: bigint) {
-    return read(this.client.payouts({ batch }));
+    return read(() => this.client.payouts({ batch }));
   }
 }
 
-async function read<T>(call: Promise<contract.AssembledTransaction<contract.Result<T>>>): Promise<T> {
-  return explain(async () => (await call).result.unwrap());
+/** Reading asks the RPC to simulate, which can be busy. Nothing is submitted. */
+async function read<T>(
+  call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
+): Promise<T> {
+  return explain(async () => patiently(async () => (await call()).result.unwrap()));
 }
 
 /** Enough for a dozen people pressing at once: each ledger lets one of them through. */
@@ -110,26 +116,84 @@ const MAX_ATTEMPTS = 12;
 /**
  * Signs and submits a call. A transaction names the storage it will touch before
  * it runs, and `open` touches the next batch number. When two people open at the
- * same moment, the second one fails on the ledger. A failed transaction moves no
- * money, so it is safe to build it again on the new state. One whose outcome is
- * unknown is never sent again.
+ * same moment, the second one traps on the ledger. A failed transaction moves no
+ * money, so it is safe to build that one again on the new state. Every other
+ * failure is the same however often it is sent, so it is reported at once.
+ * A call whose outcome is unknown is never sent again.
  */
 async function send<T>(
   call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
 ): Promise<Sent<T>> {
   return explain(async () => {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const tx = await call();
+      const tx = await patiently(call);
       tx.result.unwrap(); // a call that fails in simulation is never submitted
+      reserveRoom(tx);
       const sent = await tx.signAndSend();
-      if (sent.getTransactionResponse?.status !== rpc.Api.GetTransactionStatus.FAILED) {
+      const response = sent.getTransactionResponse;
+      if (response?.status !== rpc.Api.GetTransactionStatus.FAILED) {
         return { value: sent.result.unwrap(), hash: sent.sendTransactionResponse!.hash };
       }
+      const refusal = refused(response.resultXdr);
+      if (refusal !== "invokeHostFunctionTrapped") throw new Error(whyRefused(refusal));
       await new Promise((r) => setTimeout(r, Math.random() * 2_000));
     }
     throw new Error("Many people are using this contract right now. No money moved. Please try again.");
   });
 }
+
+/** How the ledger turned down a call that had simulated cleanly. */
+function refused(result: xdr.TransactionResult): string {
+  if (result.result.type !== "txFailed") return result.result.type;
+  const operation = result.result.results[0];
+  if (operation?.type !== "opInner") return operation?.type ?? "txFailed";
+  const { tr } = operation;
+  return tr.type === "invokeHostFunction" ? tr.invokeHostFunctionResult.type : tr.type;
+}
+
+function whyRefused(refusal: string): string {
+  const said: Record<string, string> = {
+    invokeHostFunctionResourceLimitExceeded:
+      "This call needed more room on the ledger than it had reserved.",
+    invokeHostFunctionInsufficientRefundableFee: "The fee reserved for this call was too small.",
+    invokeHostFunctionEntryArchived: "This batch is archived. It has to be restored first.",
+  };
+  return `${said[refusal] ?? `The network turned this call down (${refusal}).`} No money moved.`;
+}
+
+/**
+ * Keeps room to spare in what the transaction reserves. Simulation can declare
+ * too little: a test payment that bounces wrote 656 bytes where the simulation
+ * reserved 432, measured on testnet on 2026-12-23, and the ledger then refuses
+ * the transaction however often it is sent. The unused part of the fee comes
+ * back, so the spare room is close to free.
+ */
+function reserveRoom(tx: contract.AssembledTransaction<unknown>): void {
+  const data = tx.simulationData.transactionData;
+  const { footprint, instructions, diskReadBytes, writeBytes } = data.resources;
+  const resourceFee = data.resourceFee * 2n;
+  const roomy = new xdr.SorobanTransactionData({
+    ext: data.ext,
+    resources: new xdr.SorobanResources({
+      footprint,
+      instructions: Math.min(Math.ceil(instructions * 1.5), MAX_INSTRUCTIONS),
+      diskReadBytes,
+      writeBytes: Math.min(writeBytes * 2, MAX_WRITE_BYTES),
+    }),
+    resourceFee,
+  });
+  // What sign() copies into the transaction. The SDK keeps the field to itself.
+  (tx as unknown as { simulationTransactionData: xdr.SorobanTransactionData })
+    .simulationTransactionData = roomy;
+  tx.built = TransactionBuilder.cloneFrom(tx.built!, {
+    fee: String(BigInt(tx.built!.fee) - data.resourceFee + resourceFee),
+    sorobanData: roomy,
+  }).build();
+}
+
+/** What one transaction may reserve on the network today. */
+const MAX_INSTRUCTIONS = 100_000_000;
+const MAX_WRITE_BYTES = 65_536;
 
 /**
  * The contract's own errors arrive as sentences, read from its interface.
