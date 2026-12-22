@@ -1,10 +1,10 @@
 import { splitMuxed, addressKind, short, withMemoId } from "../src/address.ts";
 import { fromUnits } from "../src/amount.ts";
 import { type Batch, type Payout, Pennyfirst, State } from "../src/contract.ts";
-import { CONTRACT_ID, assetOf, contractUrl, txUrl } from "../src/network.ts";
+import { CONTRACT_ID, assetOf, contractUrl, ledgerIsPast, txUrl } from "../src/network.ts";
 import { bounceReason } from "../src/preflight.ts";
 import { hashCode, newCode, payeePath, fromHex, toHex } from "../src/secret.ts";
-import { action, h, link } from "./dom.ts";
+import { action, announce, h, link } from "./dom.ts";
 import { type BatchNotes, keyFor, loadNotes, saveNotes } from "./store.ts";
 import { statusText, track } from "./track.ts";
 
@@ -21,12 +21,28 @@ export function batchPage(id: bigint) {
 
     let code = "";
     let shown = "";
+    let reading = 0;
+    let latest = 0;
+    /** One place per payee for the result of what was pressed there. Kept across redraws. */
+    const results: HTMLElement[] = [];
+    const resultFor = (i: number) => (results[i] ??= h("p", { class: "receipt", role: "status" }));
 
     async function refresh(force = false) {
+      const turn = ++latest;
+      reading++;
+      try {
+        await read(force, () => turn === latest);
+      } finally {
+        reading--;
+      }
+    }
+
+    async function read(force: boolean, isLatest: () => boolean) {
       const app = await Pennyfirst.connect();
       const [batch, payouts] = await Promise.all([app.batch(id), app.payouts(id)]);
       code ||= (await assetOf(batch.token)).getCode();
-      const late = Date.now() / 1000 > Number(batch.deadline);
+      const late = await ledgerIsPast(batch.deadline);
+      if (!isLatest()) return; // a slow answer must not undo a newer one
       // Redraw only on a change, so an open form is not wiped while typing.
       const state = JSON.stringify([late, payouts.map((p) => [p.to, p.state, p.reason, `${p.sent}`])]);
       if (state === shown && !force) return;
@@ -34,11 +50,12 @@ export function batchPage(id: bigint) {
       draw(batch, payouts, late);
     }
 
-    /** Runs a transaction, then shows its receipt and the new state. */
-    const after = async (label: string, sent: Promise<{ hash: string }>) => {
-      const { hash } = await sent;
-      receipt.replaceChildren(`${label} `, link(txUrl(hash), "See the transaction"));
-      await refresh(true);
+    /** Shows the new state, and what the transaction did right where it was asked for. */
+    const after = async (place: HTMLElement, text: string, hash: string) => {
+      for (const old of [receipt, ...results]) old?.replaceChildren();
+      // The transaction went through. If reading fails now, the timer reads again.
+      await refresh(true).catch(() => {});
+      announce(place, text, txUrl(hash));
     };
 
     function draw(batch: Batch, payouts: Payout[], late: boolean) {
@@ -76,6 +93,7 @@ export function batchPage(id: bigint) {
             h("p", { class: "state" }, statusText(p, code)),
             p.state === State.Bounced && h("p", { class: "why" }, bounceReason(p.reason, code)),
             notes && controls(batch, p, i, notes),
+            resultFor(i),
           );
         }),
       );
@@ -88,7 +106,8 @@ export function batchPage(id: bigint) {
                 "Taking it back…",
                 async () => {
                   const app = await Pennyfirst.connect(organizer);
-                  await after("Returned to the sender.", app.reclaim(id));
+                  const { hash } = await app.reclaim(id);
+                  await after(receipt, "Returned to the sender.", hash);
                 },
                 "primary",
               ),
@@ -119,16 +138,16 @@ export function batchPage(id: bigint) {
           action("Send the test again", "Sending…", async () => {
             const app = await Pennyfirst.connect(organizer);
             const { value, hash } = await app.retry(id, i);
-            await after(
-              value === State.Testing ? `The test reached ${name}.` : `The test to ${name} bounced again.`,
-              Promise.resolve({ hash }),
-            );
+            await after(resultFor(i), outcome(name, value), hash);
           }),
           correction(batch, p, i, notes),
         );
       }
       return box;
     }
+
+    const outcome = (name: string, state: State) =>
+      state === State.Testing ? `The test reached ${name}.` : `The test to ${name} bounced again.`;
 
     /** Lets the organizer replace an address whose test bounced. */
     function correction(batch: Batch, p: Payout, i: number, notes: BatchNotes): HTMLElement {
@@ -153,10 +172,7 @@ export function batchPage(id: bigint) {
         });
         notes.codes[i] = toHex(secret);
         saveNotes(id, notes);
-        await after(
-          sent.value === State.Testing ? `The test reached ${name}.` : `The test to ${name} bounced again.`,
-          Promise.resolve(sent),
-        );
+        await after(resultFor(i), outcome(name, sent.value), sent.hash);
       };
       return h(
         "details",
@@ -174,7 +190,7 @@ export function batchPage(id: bigint) {
     };
     refresh().catch(fail);
     const timer = setInterval(() => {
-      if (!document.hidden) refresh().catch(fail);
+      if (!document.hidden && reading === 0) refresh().catch(fail);
     }, REFRESH_MS);
     return () => clearInterval(timer);
   };

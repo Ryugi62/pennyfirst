@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { afterEach, mock, test } from "node:test";
+import { Horizon, Keypair, rpc } from "@stellar/stellar-sdk";
+import { BusyError, waitOut } from "./busy.ts";
+import { TestnetRpc, ledgerIsPast } from "./network.ts";
+
+// These go through the real SDK. Only the wire is replaced, so the answers have
+// the shape the network gives them, not the shape we expect them to have.
+type Answer = () => Response;
+const json = (body: unknown, status = 200): Answer => () =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const result = (value: unknown) => json({ jsonrpc: "2.0", id: 1, result: value });
+const rpcError = (message: string) =>
+  json({ jsonrpc: "2.0", id: 1, error: { code: -32603, message } });
+const unreachable = (message: string): Answer => () => {
+  throw new TypeError(message);
+};
+const QUEUE_FULL = "preflight queue full; retry later";
+const noWait = async () => {};
+
+/** Gives the answers in order, then repeats the last one. Returns how often it was asked. */
+function network(...answers: Answer[]): () => number {
+  let asked = 0;
+  mock.method(globalThis, "fetch", async () => answers[Math.min(asked++, answers.length - 1)]!());
+  return () => asked;
+}
+const rpcServer = () => new TestnetRpc("https://rpc.test", noWait);
+const healthy = result({ status: "healthy" });
+
+afterEach(() => mock.restoreAll());
+
+const busyAnswers: Record<string, Answer> = {
+  "an RPC error object": rpcError(QUEUE_FULL),
+  "a result that carries the error": result({ error: QUEUE_FULL, latestLedger: 1 }),
+  "a transaction that was not queued": result({ status: "TRY_AGAIN_LATER", hash: "00" }),
+  "HTTP 429": json({}, 429),
+  "HTTP 503": json({}, 503),
+  "no connection in Node": unreachable("fetch failed"),
+  "no connection in Chrome": unreachable("Failed to fetch"),
+  "no connection in Safari": unreachable("Load failed"),
+};
+for (const [name, busy] of Object.entries(busyAnswers)) {
+  test(`busy is waited out: ${name}`, async () => {
+    const asked = network(busy, busy, healthy);
+    assert.equal((await rpcServer().getHealth()).status, "healthy");
+    assert.equal(asked(), 3);
+  });
+}
+
+test("a network that stays busy is reported in words", async () => {
+  network(rpcError(QUEUE_FULL));
+  await assert.rejects(rpcServer().getHealth(), (error: Error) => {
+    assert.ok(error instanceof BusyError);
+    assert.match(error.message, /not answering/);
+    return true;
+  });
+});
+
+test("any other refusal is passed on at once, in its own words", async () => {
+  const asked = network(rpcError("invalid parameters"));
+  await assert.rejects(rpcServer().getHealth(), { message: "invalid parameters" });
+  assert.equal(asked(), 1);
+});
+
+test("a contract error is an answer, whatever number it carries", async () => {
+  const asked = network(result({ status: "healthy", error: "HostError: Error(Contract, #429)" }));
+  await rpcServer().getHealth();
+  assert.equal(asked(), 1);
+});
+
+test("a busy network is not mistaken for a missing account", async () => {
+  network(rpcError(QUEUE_FULL));
+  await assert.rejects(rpcServer().getAccount(Keypair.random().publicKey()), BusyError);
+});
+
+test("Horizon is waited out too", async () => {
+  const address = Keypair.random().publicKey();
+  const asked = network(json({}, 503), json({ account_id: address, sequence: "1", balances: [] }));
+  const horizon = waitOut(new Horizon.Server("https://horizon.test"), noWait);
+  await horizon.loadAccount(address);
+  assert.equal(asked(), 2);
+});
+
+test("a deadline has passed when the ledger says so, not the clock", async () => {
+  const at = (closeTime: number) =>
+    ({ getLatestLedger: async () => ({ closeTime: String(closeTime) }) }) as unknown as rpc.Server;
+  assert.equal(await ledgerIsPast(1_000n, at(999)), false);
+  assert.equal(await ledgerIsPast(1_000n, at(1_000)), false);
+  assert.equal(await ledgerIsPast(1_000n, at(1_010)), true);
+});

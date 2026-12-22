@@ -5,7 +5,7 @@ import { type Payout, Pennyfirst, State } from "../src/contract.ts";
 import { addToken, assetOf, txUrl } from "../src/network.ts";
 import { bounceReason, fetchFacts } from "../src/preflight.ts";
 import { fromHex } from "../src/secret.ts";
-import { action, h, link } from "./dom.ts";
+import { action, announce, h, link } from "./dom.ts";
 import { keyFor, rememberKeys } from "./store.ts";
 import { track } from "./track.ts";
 
@@ -14,7 +14,23 @@ export function payPage(id: bigint, index: number, codeHex: string) {
   return (root: HTMLElement) => {
     root.classList.add("narrow");
 
-    async function load(receipt?: Node) {
+    const receipt = h("p", { class: "receipt", role: "status" });
+
+    /** Shows the new state. The transaction went through, also when reading it back fails. */
+    async function done(text: string, hash: string) {
+      await load().catch(failed);
+      announce(receipt, text, txUrl(hash));
+    }
+
+    const failed = (error: Error) =>
+      root.replaceChildren(
+        h("h1", {}, "This payment could not be loaded"),
+        h("p", { class: "lead" }, error.message),
+        receipt,
+        h("div", { class: "start" }, action("Try again", "Loading…", load, "primary")),
+      );
+
+    async function load() {
       const app = await Pennyfirst.connect();
       const [batch, payouts] = await Promise.all([app.batch(id), app.payouts(id)]);
       const payout = payouts[index];
@@ -26,10 +42,10 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           ? b.asset_type === "native"
           : "asset_code" in b && b.asset_code === asset.getCode() && b.asset_issuer === asset.getIssuer(),
       )?.balance;
-      draw(payout, batch.test_amount, asset.getCode(), balance ?? null, receipt);
+      draw(payout, batch.test_amount, asset.getCode(), balance ?? null);
     }
 
-    function draw(p: Payout, test: bigint, token: string, balance: string | null, receipt?: Node) {
+    function draw(p: Payout, test: bigint, token: string, balance: string | null) {
       const rest = fromUnits(p.amount - p.sent);
       const { account, id: memo } = splitMuxed(p.to);
       const signer = keyFor(p.confirmer);
@@ -53,6 +69,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           h("h1", {}, heading),
           track(p.state),
           h("p", { class: "lead" }, explanation),
+          receipt,
           h(
             "dl",
             {},
@@ -67,7 +84,6 @@ export function payPage(id: bigint, index: number, codeHex: string) {
               : []),
           ),
           open && (signer ? choices(p, signer, token, rest) : signIn(p.confirmer)),
-          receipt && h("p", { class: "receipt", role: "status" }, receipt),
           h("p", { class: "note" }, link(`#/batch/${id}`, "See the whole payout list")),
         ].filter((node): node is HTMLElement => Boolean(node)),
       );
@@ -83,7 +99,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
             async () => {
               const app = await Pennyfirst.connect(signer);
               const { hash } = await app.confirm(id, index, p.to, fromHex(codeHex));
-              await load(link(txUrl(hash), "See the transaction"));
+              await done("The rest was sent.", hash);
             },
             "primary",
           ),
@@ -96,8 +112,8 @@ export function payPage(id: bigint, index: number, codeHex: string) {
             async () => {
               const app = await Pennyfirst.connect(signer);
               await addToken(signer, await assetOf((await app.batch(id)).token));
-              const { hash } = await app.retry(id, index);
-              await load(link(txUrl(hash), "See the transaction"));
+              const { hash, value } = await app.retry(id, index);
+              await done(outcome(value), hash);
             },
             "primary",
           ),
@@ -106,6 +122,9 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       box.append(elsewhere(signer));
       return box;
     }
+
+    const outcome = (state: State) =>
+      state === State.Testing ? "The test arrived." : "The test bounced.";
 
     function elsewhere(signer: Keypair): HTMLElement {
       const address = h("input", { spellcheck: "false", placeholder: "G…" }) as HTMLInputElement;
@@ -122,8 +141,8 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           throw new Error("This address needs a memo id. Copy it from the exchange's deposit page.");
         }
         const app = await Pennyfirst.connect(signer);
-        const { hash } = await app.repoint(id, index, memoId ? withMemoId(to, memoId) : to, fromHex(codeHex));
-        await load(link(txUrl(hash), "See the transaction"));
+        const { hash, value } = await app.repoint(id, index, memoId ? withMemoId(to, memoId) : to, fromHex(codeHex));
+        await done(outcome(value), hash);
       };
       return h(
         "details",
@@ -167,6 +186,6 @@ export function payPage(id: bigint, index: number, codeHex: string) {
     }
 
     root.append(h("h1", {}, "Loading your payment…"));
-    load().catch((error: Error) => root.replaceChildren(h("h1", {}, error.message)));
+    load().catch(failed);
   };
 }

@@ -14,7 +14,8 @@ export async function openBatch(
   asset: Asset,
   lines: Line[],
   testAmount: bigint,
-  deadline: Date,
+  /** How long people have to confirm. */
+  seconds: number,
 ): Promise<OpenedBatch> {
   const codes = lines.map(newCode);
   const payouts = await Promise.all(
@@ -30,7 +31,7 @@ export async function openBatch(
     organizer: organizer.publicKey(),
     token: assetContract(asset),
     test_amount: testAmount,
-    deadline: BigInt(Math.floor(deadline.getTime() / 1000)),
+    seconds,
     payouts,
   });
   return { ...sent, codes };

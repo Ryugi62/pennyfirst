@@ -87,13 +87,12 @@ async function main() {
     case "open": {
       const path = need(first, "list file");
       const lines = await readList(path);
-      const deadline = new Date(Date.now() + Number(values.days) * 86_400_000);
       const opened = await openBatch(
         signer(),
         parseAsset(values.token),
         lines,
         toUnits(values.test),
-        deadline,
+        Number(values.days) * 86_400,
       );
       const links = lines.map(
         (l, i) => `${l.name},${values.site}${payeePath(opened.value, i, opened.codes[i]!)}`,

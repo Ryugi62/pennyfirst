@@ -48,3 +48,10 @@ export function action(
   );
   return h("div", { class: "action" }, button, problem);
 }
+
+/** Fills in what just happened, next to where the person pressed, and brings it into view. */
+export function announce(place: HTMLElement, text: string, href: string): void {
+  const time = new Date().toLocaleTimeString("en", { timeStyle: "medium" });
+  place.replaceChildren(`${text} `, link(href, "See the transaction"), h("small", {}, ` ${time}`));
+  place.scrollIntoView({ block: "nearest" });
+}

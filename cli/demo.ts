@@ -1,12 +1,12 @@
 import { fromUnits } from "../src/amount.ts";
 import { Pennyfirst } from "../src/contract.ts";
 import { DEMO_TEST_AMOUNT, createDemoWorld } from "../src/demo.ts";
-import { CONTRACT_ID, addToken, contractUrl, txUrl } from "../src/network.ts";
+import { CONTRACT_ID, addToken, contractUrl, ledgerIsPast, txUrl } from "../src/network.ts";
 import { openBatch } from "../src/open.ts";
 import { preflight } from "../src/preflight.ts";
 import { newCode } from "../src/secret.ts";
 
-const DEADLINE_MS = 30_000;
+const OPEN_SECONDS = 30;
 
 /** The whole flow on testnet with real transactions, in about a minute. */
 export async function runDemo(status: (batch: bigint) => Promise<void>): Promise<void> {
@@ -23,8 +23,7 @@ export async function runDemo(status: (batch: bigint) => Promise<void>): Promise
   );
 
   say("2. Send everyone 1 DEMOUSD and lock the rest, bad addresses included");
-  const deadline = new Date(Date.now() + DEADLINE_MS);
-  const opened = await openBatch(organizer, asset, lines, DEMO_TEST_AMOUNT, deadline);
+  const opened = await openBatch(organizer, asset, lines, DEMO_TEST_AMOUNT, OPEN_SECONDS);
   const batch = opened.value;
   tx("open", opened.hash);
   await status(batch);
@@ -54,9 +53,10 @@ export async function runDemo(status: (batch: bigint) => Promise<void>): Promise
   confirmed.forEach(({ hash, value }, i) => tx(`${lines[i]!.name} +${fromUnits(value)}`, hash));
 
   say("6. Dan's address never existed. After the deadline the organizer takes his part back");
-  // The contract compares ledger time, which can trail the clock by a few seconds.
-  await new Promise((r) => setTimeout(r, Math.max(0, deadline.getTime() - Date.now()) + 8_000));
-  const back = await (await Pennyfirst.connect(organizer)).reclaim(batch);
+  const asOrganizer = await Pennyfirst.connect(organizer);
+  const { deadline } = await asOrganizer.batch(batch);
+  while (!(await ledgerIsPast(deadline))) await new Promise((r) => setTimeout(r, 2_000));
+  const back = await asOrganizer.reclaim(batch);
   tx(`reclaim ${fromUnits(back.value)}`, back.hash);
   await status(batch);
   if (back.value !== lines[3]!.amount) throw new Error("The organizer got the wrong amount back.");

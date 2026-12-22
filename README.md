@@ -33,7 +33,7 @@ npm run demo
 | Command | What it does |
 | --- | --- |
 | `npm run web` | The web app at http://localhost:5173 |
-| `npm test` | Tests for list parsing and address checks |
+| `npm test` | Tests for list parsing, address checks and a busy network |
 | `cargo test` | Contract tests. Needs Rust 1.91 or later |
 | `npm run cli` | The command line tool, for paying from your own list |
 

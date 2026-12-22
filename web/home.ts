@@ -10,7 +10,7 @@ import { action, h } from "./dom.ts";
 import { organizerKey, rememberKeys, saveNotes } from "./store.ts";
 import { track } from "./track.ts";
 
-const DEMO_MINUTES = 10;
+const DEMO_SECONDS = 600;
 
 export function homePage(root: HTMLElement): void {
   root.append(
@@ -41,13 +41,12 @@ function demoButton(): HTMLElement {
       const world = await createDemoWorld((text) => (step.textContent = `${text}…`));
       rememberKeys(world.organizer, world.ana, world.ben, world.chloe);
       step.textContent = "Sending four test payments…";
-      const deadline = new Date(Date.now() + DEMO_MINUTES * 60_000);
       const opened = await openBatch(
         world.organizer,
         world.asset,
         world.lines,
         DEMO_TEST_AMOUNT,
-        deadline,
+        DEMO_SECONDS,
       );
       saveNotes(opened.value, {
         names: world.lines.map((l) => l.name),
@@ -130,7 +129,7 @@ function ownList(): HTMLElement {
       parseAsset(token.value.trim()),
       lines,
       toUnits(test.value),
-      new Date(Date.now() + dayCount * 86_400_000),
+      dayCount * 86_400,
     );
     saveNotes(opened.value, { names: lines.map((l) => l.name), codes: opened.codes.map(toHex) });
     location.hash = `#/batch/${opened.value}`;

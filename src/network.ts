@@ -1,16 +1,18 @@
 import {
+  Account,
   Asset,
   BASE_FEE,
   Horizon,
   Keypair,
   Networks,
+  NotFoundError,
   Operation,
   TransactionBuilder,
   contract,
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
-import { patiently } from "./busy.ts";
+import { waitOut } from "./busy.ts";
 import deployment from "../deployments/testnet.json" with { type: "json" };
 
 export const PASSPHRASE = Networks.TESTNET;
@@ -18,15 +20,61 @@ export const RPC_URL = "https://soroban-testnet.stellar.org";
 export const HORIZON_URL = "https://horizon-testnet.stellar.org";
 export const CONTRACT_ID: string = deployment.contractId;
 
-export const horizon = new Horizon.Server(HORIZON_URL);
-export const server = new rpc.Server(RPC_URL);
+/** The RPC, except that a busy moment is waited out and never misreported. */
+export class TestnetRpc extends rpc.Server {
+  constructor(url: string, wait?: (ms: number) => Promise<void>) {
+    super(url);
+    waitOut(this, wait);
+  }
+
+  /** The SDK reports every failure here as a missing account, a busy network included. */
+  override async getAccount(address: string): Promise<Account> {
+    const accountId = Keypair.fromPublicKey(address).xdrPublicKey();
+    const key = xdr.LedgerKey.account(new xdr.LedgerKeyAccount({ accountId }));
+    const value = (await this.getLedgerEntries(key)).entries[0]?.val;
+    if (value?.type !== "account") throw new Error(`The account ${address} does not exist.`);
+    return new Account(address, value.value.seqNum.toString());
+  }
+
+  /** A transaction handed in twice is a duplicate, and its outcome can be looked up as usual. */
+  override async sendTransaction(...args: Parameters<rpc.Server["sendTransaction"]>) {
+    const sent = await super.sendTransaction(...args);
+    return sent.status === "DUPLICATE" ? { ...sent, status: "PENDING" as const } : sent;
+  }
+}
+
+export const horizon = waitOut(new Horizon.Server(HORIZON_URL));
+export const server = new TestnetRpc(RPC_URL);
+
+/** RPC nodes can be one ledger apart, so the next one asked may be this far behind. */
+const LEDGER_SECONDS = 5n;
+
+/** The contract compares deadlines with ledger time, which trails the clock. */
+export async function ledgerIsPast(deadline: bigint, from: rpc.Server = server): Promise<boolean> {
+  return BigInt((await from.getLatestLedger()).closeTime) > deadline + LEDGER_SECONDS;
+}
 
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 export const contractUrl = (id: string) => `https://stellar.expert/explorer/testnet/contract/${id}`;
 
 /** Creates and funds an account with testnet XLM. */
 export async function fund(address: string): Promise<void> {
-  await horizon.friendbot(address).call();
+  try {
+    await horizon.friendbot(address).call();
+  } catch (error) {
+    // Asked again after a lost answer, it refuses because the account is already funded.
+    if (!(await accountExists(address))) throw error;
+  }
+}
+
+async function accountExists(address: string): Promise<boolean> {
+  try {
+    await horizon.loadAccount(address);
+    return true;
+  } catch (error) {
+    if (error instanceof NotFoundError) return false;
+    throw error;
+  }
 }
 
 /** Builds, signs and submits a classic transaction. Returns its hash. */
@@ -81,12 +129,10 @@ export function addToken(account: Keypair, asset: Asset): Promise<string> {
 /** The asset behind a token contract, read from the contract's own name. */
 export async function assetOf(token: string): Promise<Asset> {
   if (token === assetContract(Asset.native())) return Asset.native();
-  const asset = await patiently(async () => {
-    const client = await contract.Client.from<{
-      name: () => Promise<contract.AssembledTransaction<string>>;
-    }>({ contractId: token, networkPassphrase: PASSPHRASE, rpcUrl: RPC_URL });
-    return parseAsset((await client.name()).result);
-  });
+  const client = await contract.Client.from<{
+    name: () => Promise<contract.AssembledTransaction<string>>;
+  }>({ contractId: token, networkPassphrase: PASSPHRASE, rpcUrl: RPC_URL, server });
+  const asset = parseAsset((await client.name()).result);
   if (assetContract(asset) !== token) throw new Error("This token is not a Stellar asset.");
   return asset;
 }

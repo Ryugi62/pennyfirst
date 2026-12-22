@@ -1,6 +1,6 @@
 import { Keypair, TransactionBuilder, contract, rpc, xdr } from "@stellar/stellar-sdk";
-import { patiently } from "./busy.ts";
-import { CONTRACT_ID, PASSPHRASE, RPC_URL } from "./network.ts";
+import { BusyError } from "./busy.ts";
+import { CONTRACT_ID, PASSPHRASE, RPC_URL, server } from "./network.ts";
 
 export enum State {
   Bounced = 0,
@@ -66,19 +66,20 @@ export class Pennyfirst {
   private constructor(private readonly client: contract.Client & Methods) {}
 
   static async connect(signer?: Keypair): Promise<Pennyfirst> {
-    const client = await patiently(() =>
-      contract.Client.from<Methods>({
-        contractId: CONTRACT_ID,
-        networkPassphrase: PASSPHRASE,
-        rpcUrl: RPC_URL,
-        ...(signer && { publicKey: signer.publicKey(), signTransaction: signer }),
-      }),
-    );
+    const client = await contract.Client.from<Methods>({
+      contractId: CONTRACT_ID,
+      networkPassphrase: PASSPHRASE,
+      rpcUrl: RPC_URL,
+      server,
+      ...(signer && { publicKey: signer.publicKey(), signTransaction: signer }),
+    });
     return new Pennyfirst(client);
   }
 
-  open(args: Parameters<Methods["open"]>[0]) {
-    return send(() => this.client.open(args));
+  /** The deadline counts from each attempt, so waiting in a crowd does not use it up. */
+  open({ seconds, ...args }: Omit<Parameters<Methods["open"]>[0], "deadline"> & { seconds: number }) {
+    const deadline = () => BigInt(Math.floor(Date.now() / 1000 + seconds));
+    return send(() => this.client.open({ ...args, deadline: deadline() }));
   }
   confirm(batch: bigint, index: number, to: string, code: Uint8Array) {
     return send(() => this.client.confirm({ batch, index, to, code }));
@@ -103,12 +104,15 @@ export class Pennyfirst {
   }
 }
 
-/** Reading asks the RPC to simulate, which can be busy. Nothing is submitted. */
+/** Reading only simulates. Nothing is submitted. */
 async function read<T>(
   call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
 ): Promise<T> {
-  return explain(async () => patiently(async () => (await call()).result.unwrap()));
+  return explain(async () => (await call()).result.unwrap());
 }
+
+const UNCLEAR =
+  "The network stopped answering, so it is not clear whether this went through. Look at the payout list before you try again.";
 
 /** Enough for a dozen people pressing at once: each ledger lets one of them through. */
 const MAX_ATTEMPTS = 12;
@@ -126,10 +130,12 @@ async function send<T>(
 ): Promise<Sent<T>> {
   return explain(async () => {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const tx = await patiently(call);
+      const tx = await call();
       tx.result.unwrap(); // a call that fails in simulation is never submitted
       reserveRoom(tx);
-      const sent = await tx.signAndSend();
+      const sent = await tx.signAndSend().catch((error: unknown) => {
+        throw error instanceof BusyError ? new Error(UNCLEAR, { cause: error }) : error;
+      });
       const response = sent.getTransactionResponse;
       if (response?.status !== rpc.Api.GetTransactionStatus.FAILED) {
         return { value: sent.result.unwrap(), hash: sent.sendTransactionResponse!.hash };
