@@ -3,12 +3,13 @@ import { fromUnits } from "../src/amount.ts";
 import { type Batch, type Payout, Pennyfirst, State } from "../src/contract.ts";
 import { CONTRACT_ID, assetOf, contractUrl, ledgerIsPast, txUrl } from "../src/network.ts";
 import { bounceReason } from "../src/preflight.ts";
-import { hashCode, newCode, payeePath, fromHex, toHex } from "../src/secret.ts";
-import { action, announce, h, link } from "./dom.ts";
-import { type BatchNotes, keyFor, loadNotes, saveNotes } from "./store.ts";
+import { hashCode, newCode, payeePath, toHex } from "../src/secret.ts";
+import { announce, h, link } from "./dom.ts";
+import { keepFresh } from "./live.ts";
+import { codeFor, keepCodes, keyFor } from "./store.ts";
 import { statusText, track } from "./track.ts";
 
-const REFRESH_MS = 6_000;
+type Mine = NonNullable<ReturnType<typeof codeFor>>;
 
 export function batchPage(id: bigint) {
   return (root: HTMLElement) => {
@@ -21,30 +22,18 @@ export function batchPage(id: bigint) {
 
     let code = "";
     let shown = "";
-    let reading = 0;
-    let latest = 0;
     /** One place per payee for the result of what was pressed there. Kept across redraws. */
     const results: HTMLElement[] = [];
     const resultFor = (i: number) => (results[i] ??= h("p", { class: "receipt", role: "status" }));
-
-    async function refresh(force = false) {
-      const turn = ++latest;
-      reading++;
-      try {
-        await read(force, () => turn === latest);
-      } finally {
-        reading--;
-      }
-    }
 
     async function read(force: boolean, isLatest: () => boolean) {
       const app = await Pennyfirst.connect();
       const [batch, payouts] = await Promise.all([app.batch(id), app.payouts(id)]);
       code ||= (await assetOf(batch.token)).getCode();
       const late = await ledgerIsPast(batch.deadline);
-      if (!isLatest()) return; // a slow answer must not undo a newer one
+      if (!isLatest()) return;
       // Redraw only on a change, so an open form is not wiped while typing.
-      const state = JSON.stringify([late, payouts.map((p) => [p.to, p.state, p.reason, `${p.sent}`])]);
+      const state = JSON.stringify([late, payouts.map((p) => [p.to, p.state, p.reason, `${p.sent}`, toHex(p.code_hash)])]);
       if (state === shown && !force) return;
       shown = state;
       draw(batch, payouts, late);
@@ -54,12 +43,11 @@ export function batchPage(id: bigint) {
     const after = async (place: HTMLElement, text: string, hash: string) => {
       for (const old of [receipt, ...results]) old?.replaceChildren();
       // The transaction went through. If reading fails now, the timer reads again.
-      await refresh(true).catch(() => {});
+      await live.refresh(true).catch(() => {});
       announce(place, text, txUrl(hash));
     };
 
     function draw(batch: Batch, payouts: Payout[], late: boolean) {
-      const notes = loadNotes(id);
       const organizer = keyFor(batch.organizer);
       const total = payouts.reduce((sum, p) => sum + p.amount, 0n);
       const open = payouts.filter((p) => p.state === State.Testing || p.state === State.Bounced);
@@ -78,6 +66,7 @@ export function batchPage(id: bigint) {
 
       rows.replaceChildren(
         ...payouts.map((p, i) => {
+          const mine = codeFor(p.code_hash);
           const { account, id: memo } = splitMuxed(p.to);
           return h(
             "li",
@@ -85,14 +74,14 @@ export function batchPage(id: bigint) {
             h(
               "div",
               { class: "who" },
-              h("strong", {}, notes?.names[i] ?? `Payee ${i + 1}`),
+              h("strong", {}, mine?.name ?? `Payee ${i + 1}`),
               h("span", { class: "amount" }, `${fromUnits(p.amount)} ${code}`),
             ),
             h("code", { title: p.to }, short(account), memo && ` memo ${memo}`),
             track(p.state),
             h("p", { class: "state" }, statusText(p, code)),
             p.state === State.Bounced && h("p", { class: "why" }, bounceReason(p.reason, code)),
-            notes && controls(batch, p, i, notes),
+            mine && controls(batch, p, i, mine),
             resultFor(i),
           );
         }),
@@ -101,7 +90,7 @@ export function batchPage(id: bigint) {
       footer.replaceChildren(
         ...(organizer && late && held > 0n
           ? [
-              action(
+              live.act(
                 `Take back ${fromUnits(held)} ${code}`,
                 "Taking it back…",
                 async () => {
@@ -117,17 +106,16 @@ export function batchPage(id: bigint) {
       );
     }
 
-    function controls(batch: Batch, p: Payout, i: number, notes: BatchNotes): HTMLElement | null {
+    function controls(batch: Batch, p: Payout, i: number, { name, code: secret }: Mine): HTMLElement | null {
       if (p.state !== State.Testing && p.state !== State.Bounced) return null;
       const organizer = keyFor(batch.organizer);
-      const name = notes.names[i]!;
-      const path = payeePath(id, i, fromHex(notes.codes[i]!));
+      const path = payeePath(id, i, secret);
       const canAct = keyFor(p.confirmer);
       const box = h("div", { class: "buttons" });
       if (canAct) box.append(link(path, `Open ${name}'s page`));
       if (p.reason !== 100) {
         box.append(
-          action("Copy private link", "Copied", async () => {
+          live.act("Copy private link", "Copied", async () => {
             await navigator.clipboard.writeText(new URL(path, location.href).href);
             await new Promise((r) => setTimeout(r, 1200));
           }),
@@ -135,12 +123,12 @@ export function batchPage(id: bigint) {
       }
       if (organizer && p.state === State.Bounced) {
         box.append(
-          action("Send the test again", "Sending…", async () => {
+          live.act("Send the test again", "Sending…", async () => {
             const app = await Pennyfirst.connect(organizer);
             const { value, hash } = await app.retry(id, i);
             await after(resultFor(i), outcome(name, value), hash);
           }),
-          correction(batch, p, i, notes),
+          correction(batch, p, i, name),
         );
       }
       return box;
@@ -150,8 +138,7 @@ export function batchPage(id: bigint) {
       state === State.Testing ? `The test reached ${name}.` : `The test to ${name} bounced again.`;
 
     /** Lets the organizer replace an address whose test bounced. */
-    function correction(batch: Batch, p: Payout, i: number, notes: BatchNotes): HTMLElement {
-      const name = notes.names[i]!;
+    function correction(batch: Batch, p: Payout, i: number, name: string): HTMLElement {
       const address = h("input", { spellcheck: "false", placeholder: "G…" }) as HTMLInputElement;
       const memo = h("input", { inputmode: "numeric", placeholder: "Optional" }) as HTMLInputElement;
       const wallet = h("input", { spellcheck: "false", placeholder: "Only with a memo id" }) as HTMLInputElement;
@@ -163,15 +150,15 @@ export function batchPage(id: bigint) {
           throw new Error(`Add a wallet ${name} can sign with. An exchange cannot confirm for them.`);
         }
         const secret = newCode();
+        const hash = await hashCode(secret);
+        keepCodes([{ name, code: secret, hash }]);
         const app = await Pennyfirst.connect(keyFor(batch.organizer)!);
         const sent = await app.amend(id, i, {
           to: memo.value.trim() ? withMemoId(to, memo.value.trim()) : to,
           confirmer,
           amount: p.amount,
-          code_hash: await hashCode(secret),
+          code_hash: hash,
         });
-        notes.codes[i] = toHex(secret);
-        saveNotes(id, notes);
         await after(resultFor(i), outcome(name, sent.value), sent.hash);
       };
       return h(
@@ -181,17 +168,14 @@ export function batchPage(id: bigint) {
         h("label", {}, h("span", {}, "New address"), address),
         h("label", {}, h("span", {}, "Memo id"), memo),
         h("label", {}, h("span", {}, "Wallet that confirms"), wallet),
-        action("Save and send a test", "Sending…", save, "primary"),
+        live.act("Save and send a test", "Sending…", save, "primary"),
       );
     }
 
     const fail = (error: Error) => {
       if (!shown) title.textContent = error.message;
     };
-    refresh().catch(fail);
-    const timer = setInterval(() => {
-      if (!document.hidden && reading === 0) refresh().catch(fail);
-    }, REFRESH_MS);
-    return () => clearInterval(timer);
+    const live = keepFresh(read, fail);
+    return live.stop;
   };
 }

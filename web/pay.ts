@@ -6,6 +6,7 @@ import { addToken, assetOf, txUrl } from "../src/network.ts";
 import { bounceReason, fetchFacts } from "../src/preflight.ts";
 import { fromHex } from "../src/secret.ts";
 import { action, announce, h, link } from "./dom.ts";
+import { keepFresh } from "./live.ts";
 import { keyFor, rememberKeys } from "./store.ts";
 import { track } from "./track.ts";
 
@@ -18,23 +19,31 @@ export function payPage(id: bigint, index: number, codeHex: string) {
 
     /** Shows the new state. The transaction went through, also when reading it back fails. */
     async function done(text: string, hash: string) {
-      await load().catch(failed);
+      await live.refresh(true).catch(failed);
       announce(receipt, text, txUrl(hash));
     }
 
-    const failed = (error: Error) =>
+    /** What is on the page, or nothing while the payment could not be read. */
+    let shown = "";
+
+    const failed = (error: Error) => {
+      shown = "";
       root.replaceChildren(
         h("h1", {}, "This payment could not be loaded"),
         h("p", { class: "lead" }, error.message),
         receipt,
-        h("div", { class: "start" }, action("Try again", "Loading…", load, "primary")),
+        h("div", { class: "start" }, action("Try again", "Loading…", () => live.refresh(true), "primary")),
       );
+    };
 
-    async function load() {
+    async function read(force: boolean, isLatest: () => boolean) {
       const app = await Pennyfirst.connect();
       const [batch, payouts] = await Promise.all([app.batch(id), app.payouts(id)]);
       const payout = payouts[index];
       if (!payout) throw new Error("There is no such payout.");
+      // Redraw only on a change, so an open form is not wiped while typing.
+      const state = JSON.stringify([payout.to, payout.state, payout.reason, `${payout.sent}`]);
+      if (state === shown && !force) return;
       const asset = await assetOf(batch.token);
       const facts = await fetchFacts(payout.to);
       const balance = facts?.balances.find((b) =>
@@ -42,6 +51,8 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           ? b.asset_type === "native"
           : "asset_code" in b && b.asset_code === asset.getCode() && b.asset_issuer === asset.getIssuer(),
       )?.balance;
+      if (!isLatest()) return;
+      shown = state;
       draw(payout, batch.test_amount, asset.getCode(), balance ?? null);
     }
 
@@ -93,7 +104,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       const box = h("div", { class: "choices" });
       if (p.state === State.Testing) {
         box.append(
-          action(
+          live.act(
             `Yes, send the other ${rest} ${token}`,
             "Sending the rest…",
             async () => {
@@ -106,7 +117,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
         );
       } else if (p.reason === 13 && p.confirmer === p.to) {
         box.append(
-          action(
+          live.act(
             `Add ${token} and try again`,
             `Adding ${token}…`,
             async () => {
@@ -151,7 +162,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
         h("p", {}, "A new test goes there first. It comes out of your amount."),
         h("label", {}, h("span", {}, "Address"), address),
         h("label", {}, h("span", {}, "Memo id"), memo),
-        action("Send a test there", "Sending…", move, "primary"),
+        live.act("Send a test there", "Sending…", move, "primary"),
       );
     }
 
@@ -169,7 +180,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           secret,
           h("small", {}, "Testnet only. Never type a key that holds real money. It stays in this browser."),
         ),
-        action(
+        live.act(
           "Continue",
           "Checking…",
           async () => {
@@ -178,7 +189,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
             const key = Keypair.fromSecret(text);
             if (key.publicKey() !== confirmer) throw new Error("That key belongs to a different wallet.");
             rememberKeys(key);
-            await load();
+            await live.refresh(true);
           },
           "primary",
         ),
@@ -186,6 +197,9 @@ export function payPage(id: bigint, index: number, codeHex: string) {
     }
 
     root.append(h("h1", {}, "Loading your payment…"));
-    load().catch(failed);
+    const live = keepFresh(read, (error) => {
+      if (!shown) failed(error);
+    });
+    return live.stop;
   };
 }

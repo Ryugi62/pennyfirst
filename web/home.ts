@@ -1,13 +1,12 @@
 import { toUnits } from "../src/amount.ts";
-import { State } from "../src/contract.ts";
+import { State, UnclearError } from "../src/contract.ts";
 import { DEMO_TEST_AMOUNT, createDemoWorld } from "../src/demo.ts";
 import { LIST_FORMAT, parseList } from "../src/list.ts";
 import { parseAsset } from "../src/network.ts";
 import { openBatch } from "../src/open.ts";
 import { preflight } from "../src/preflight.ts";
-import { toHex } from "../src/secret.ts";
 import { action, h } from "./dom.ts";
-import { organizerKey, rememberKeys, saveNotes } from "./store.ts";
+import { keepCodes, organizerKey, rememberKeys } from "./store.ts";
 import { track } from "./track.ts";
 
 const DEMO_SECONDS = 600;
@@ -34,6 +33,16 @@ export function homePage(root: HTMLElement): void {
   );
 }
 
+async function openAndShow(...[organizer, asset, lines, test, seconds]: Parameters<typeof openBatch>) {
+  const { value } = await openBatch(organizer, asset, lines, test, seconds, keepCodes).catch((error: unknown) => {
+    if (error instanceof UnclearError) {
+      error.message += ` If it went through, it ends in a number, such as → 170u64. Your list is at ${new URL("#/batch/", location.href)} followed by that number.`;
+    }
+    throw error;
+  });
+  location.hash = `#/batch/${value}`;
+}
+
 function demoButton(): HTMLElement {
   const step = h("p", { class: "step", role: "status" });
   const start = async () => {
@@ -41,18 +50,7 @@ function demoButton(): HTMLElement {
       const world = await createDemoWorld((text) => (step.textContent = `${text}…`));
       rememberKeys(world.organizer, world.ana, world.ben, world.chloe);
       step.textContent = "Sending four test payments…";
-      const opened = await openBatch(
-        world.organizer,
-        world.asset,
-        world.lines,
-        DEMO_TEST_AMOUNT,
-        DEMO_SECONDS,
-      );
-      saveNotes(opened.value, {
-        names: world.lines.map((l) => l.name),
-        codes: opened.codes.map(toHex),
-      });
-      location.hash = `#/batch/${opened.value}`;
+      await openAndShow(world.organizer, world.asset, world.lines, DEMO_TEST_AMOUNT, DEMO_SECONDS);
     } finally {
       step.textContent = "";
     }
@@ -124,15 +122,13 @@ function ownList(): HTMLElement {
     if (!lines) return;
     const dayCount = Number(days.value);
     if (!(dayCount > 0)) throw new Error("Enter how many days people have to confirm.");
-    const opened = await openBatch(
+    await openAndShow(
       await organizerKey(),
       parseAsset(token.value.trim()),
       lines,
       toUnits(test.value),
       dayCount * 86_400,
     );
-    saveNotes(opened.value, { names: lines.map((l) => l.name), codes: opened.codes.map(toHex) });
-    location.hash = `#/batch/${opened.value}`;
   };
 
   return h(

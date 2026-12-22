@@ -1,6 +1,7 @@
 import { Keypair, TransactionBuilder, contract, rpc, xdr } from "@stellar/stellar-sdk";
 import { BusyError } from "./busy.ts";
-import { CONTRACT_ID, PASSPHRASE, RPC_URL, server } from "./network.ts";
+import { CONTRACT_ID, PASSPHRASE, RPC_URL, server, txUrl } from "./network.ts";
+import { toHex } from "./secret.ts";
 
 export enum State {
   Bounced = 0,
@@ -111,8 +112,19 @@ async function read<T>(
   return explain(async () => (await call()).result.unwrap());
 }
 
-const UNCLEAR =
-  "The network stopped answering, so it is not clear whether this went through. Look at the payout list before you try again.";
+/** The transaction was handed in, and the network fell silent. It may have gone through. */
+export class UnclearError extends Error {
+  constructor(
+    /** Where to look up what became of it. */
+    readonly url: string,
+    options?: ErrorOptions,
+  ) {
+    super(
+      "The network stopped answering, so it is not clear whether this went through. Look the transaction up before you try again.",
+      options,
+    );
+  }
+}
 
 /** Enough for a dozen people pressing at once: each ledger lets one of them through. */
 const MAX_ATTEMPTS = 12;
@@ -134,7 +146,8 @@ async function send<T>(
       tx.result.unwrap(); // a call that fails in simulation is never submitted
       reserveRoom(tx);
       const sent = await tx.signAndSend().catch((error: unknown) => {
-        throw error instanceof BusyError ? new Error(UNCLEAR, { cause: error }) : error;
+        if (!(error instanceof BusyError) || !tx.signed) throw error;
+        throw new UnclearError(txUrl(toHex(tx.signed.hash())), { cause: error });
       });
       const response = sent.getTransactionResponse;
       if (response?.status !== rpc.Api.GetTransactionStatus.FAILED) {
@@ -209,6 +222,7 @@ async function explain<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
+    if (error instanceof UnclearError) throw error;
     const text = error instanceof Error ? error.message : String(error);
     const code = /Error\(Contract, #(\d+)\)/.exec(text)?.[1];
     const message =

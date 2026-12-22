@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Keypair } from "@stellar/stellar-sdk";
 import { fromUnits, toUnits } from "../src/amount.ts";
-import { Pennyfirst, State } from "../src/contract.ts";
+import { Pennyfirst, State, UnclearError } from "../src/contract.ts";
 import { parseList, type Line } from "../src/list.ts";
 import { assetOf, parseAsset, txUrl } from "../src/network.ts";
 import { openBatch } from "../src/open.ts";
@@ -134,5 +134,6 @@ async function main() {
 
 main().catch((error: Error) => {
   console.error(error.message);
+  if (error instanceof UnclearError) console.error(error.url);
   process.exitCode = 1;
 });

@@ -94,7 +94,7 @@ button.primary { background: var(--press); border-color: var(--press); color: va
 button.primary:hover { opacity: 0.88; }
 button:disabled { opacity: 0.6; cursor: progress; }
 .buttons { display: flex; flex-wrap: wrap; gap: 0.625rem; align-items: flex-start; margin-top: 0.5rem; }
-.problem { margin-top: 0.5rem; color: var(--stop); font-size: 0.9375rem; max-width: 34rem; }
+.problem { overflow-wrap: anywhere; margin-top: 0.5rem; color: var(--stop); font-size: 0.9375rem; max-width: 34rem; }
 
 .own { margin-top: 5rem; display: grid; gap: 1.25rem; max-width: 44rem; }
 /* start: a field with a hint under it must not stretch the boxes beside it */

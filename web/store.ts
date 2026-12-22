@@ -1,18 +1,15 @@
 import { Keypair } from "@stellar/stellar-sdk";
 import { fund } from "../src/network.ts";
+import type { Kept } from "../src/open.ts";
+import { fromHex, toHex } from "../src/secret.ts";
 
 /**
  * This browser's memory: throwaway testnet keys, and the names and link codes
- * of batches opened here. None of it is on-chain or on a server.
+ * for payouts sent from here. None of it is on-chain or on a server.
  */
 const KEYS = "pennyfirst:keys";
 const ORGANIZER = "pennyfirst:organizer";
-const batchKey = (id: bigint) => `pennyfirst:batch:${id}`;
-
-export interface BatchNotes {
-  names: string[];
-  codes: string[];
-}
+const CODES = "pennyfirst:codes";
 
 function read<T>(key: string, fallback: T): T {
   const text = localStorage.getItem(key);
@@ -42,5 +39,19 @@ export async function organizerKey(): Promise<Keypair> {
   return key;
 }
 
-export const saveNotes = (id: bigint, notes: BatchNotes) => write(batchKey(id), notes);
-export const loadNotes = (id: bigint) => read<BatchNotes | null>(batchKey(id), null);
+/**
+ * Names and link codes are stored under the hash the contract holds. They are
+ * kept before the transaction is sent, so a lost answer never loses a code.
+ */
+type Codes = Record<string, { name: string; code: string }>;
+
+export function keepCodes(kept: Kept[]): void {
+  const all = read<Codes>(CODES, {});
+  for (const { name, code, hash } of kept) all[toHex(hash)] = { name, code: toHex(code) };
+  write(CODES, all);
+}
+
+export function codeFor(hash: Uint8Array): { name: string; code: Uint8Array } | null {
+  const known = read<Codes>(CODES, {})[toHex(hash)];
+  return known ? { name: known.name, code: fromHex(known.code) } : null;
+}

@@ -1,3 +1,5 @@
+import { UnclearError } from "../src/contract.ts";
+
 type Child = Node | string | null | false | undefined;
 type Props = Record<string, string | boolean | ((event: Event) => void) | undefined>;
 
@@ -36,7 +38,8 @@ export function action(
         try {
           await run();
         } catch (error) {
-          problem.textContent = (error as Error).message;
+          problem.replaceChildren((error as Error).message);
+          if (error instanceof UnclearError) problem.append(" ", link(error.url, "Look it up"));
           problem.hidden = false;
         } finally {
           button.removeAttribute("disabled");
