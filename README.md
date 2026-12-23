@@ -17,6 +17,28 @@ People who pay prizes, grants and contributors from a spreadsheet of addresses t
 
 Done by hand for twenty people, that is forty payments and twenty conversations. With Pennyfirst it is one transaction for the organizer and one click for each payee.
 
+Payout companies give the same advice. [Mesh's guide to paying contractors](https://www.meshpay.com/blog/pay-contractors-in-stablecoins) says to "send a small test payout to any new or changed destination and get the contractor to confirm receipt before sending the full amount."
+
+Nobody outside this project has used Pennyfirst for a real payout yet.
+
+## What it catches, and what it does not
+
+| Mistake | What happens |
+| --- | --- |
+| The test goes to one address and the rest to another. In December 2025 someone sent a $50 test, saw it arrive, then [sent $49,999,950 to a lookalike](https://www.bullrunners.com/blog/address-poisoning-crypto-wallet-check/). | Caught. The rest can only go to the address that got the test. |
+| A typo lands on a stranger's account | Caught. The contract also asks for the code in the payee's private link, and the stranger does not have it. |
+| The payee cannot receive the token, or the account does not exist | Caught. The test bounces and the reason is shown. |
+| The payee's exchange never credits the test | Caught if the payee looks. They keep the rest safe by choosing another address. |
+| A scammer gives you their address **and** receives the private link | **Not caught.** They can confirm like anyone else. Send the link to a contact you already trust, not to whoever sent the address. |
+
+### Why not a claimable balance?
+
+Stellar already has [claimable balances](https://developers.stellar.org/docs/build/guides/transactions/claimable-balances): the payee claims the money, and the sender can take it back after a set time. If you pay people at their own wallets and trust every address on your list, use those. They are simpler. Pennyfirst is for the cases they leave open:
+
+- **A mistyped address that belongs to someone.** The account named as claimant can claim the full amount. Here it also needs the code.
+- **An exchange deposit address.** A claim must be signed by the account that receives the money, and the payee does not hold the exchange's key. Here the payee signs with their own wallet and the money goes to the exchange, memo id included.
+- **A payee who wants the money somewhere else.** A claimable balance names its claimants when it is created. Here the payee can change the destination, and the new address gets its own test first.
+
 ## How to run
 
 You need Node 22.12 or later. There are no keys or environment variables to set, and Rust is not required.
