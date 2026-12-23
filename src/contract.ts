@@ -1,6 +1,6 @@
-import { Keypair, TransactionBuilder, contract, rpc, xdr } from "@stellar/stellar-sdk";
-import { BusyError } from "./busy.ts";
-import { CONTRACT_ID, PASSPHRASE, RPC_URL, server, txUrl } from "./network.ts";
+import { Keypair, type Transaction, TransactionBuilder, contract, rpc, xdr } from "@stellar/stellar-sdk";
+import { BusyError, sleep } from "./busy.ts";
+import { CONTRACT_ID, PASSPHRASE, RPC_URL, outcomeOf, server, txUrl } from "./network.ts";
 import { toHex } from "./secret.ts";
 
 export enum State {
@@ -117,6 +117,8 @@ export class UnclearError extends Error {
   constructor(
     /** Where to look up what became of it. */
     readonly url: string,
+    /** Keeps asking. Gives what it did, fails if it did not go through, or gives nothing once `isOver`. */
+    readonly settle: (isOver: () => boolean) => Promise<Sent<unknown> | undefined>,
     options?: ErrorOptions,
   ) {
     super(
@@ -125,6 +127,10 @@ export class UnclearError extends Error {
     );
   }
 }
+
+/** How long to keep asking before saying that the outcome is unclear. */
+const LOOK_UP_MS = 15_000;
+const NEVER_RAN = "This did not go through. No money moved. You can send it again.";
 
 /** Enough for a dozen people pressing at once: each ledger lets one of them through. */
 const MAX_ATTEMPTS = 12;
@@ -135,7 +141,7 @@ const MAX_ATTEMPTS = 12;
  * same moment, the second one traps on the ledger. A failed transaction moves no
  * money, so it is safe to build that one again on the new state. Every other
  * failure is the same however often it is sent, so it is reported at once.
- * A call whose outcome is unknown is never sent again.
+ * A call whose outcome is unknown is never sent again. It is looked up instead.
  */
 async function send<T>(
   call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
@@ -145,20 +151,53 @@ async function send<T>(
       const tx = await call();
       tx.result.unwrap(); // a call that fails in simulation is never submitted
       reserveRoom(tx);
-      const sent = await tx.signAndSend().catch((error: unknown) => {
-        if (!(error instanceof BusyError) || !tx.signed) throw error;
-        throw new UnclearError(txUrl(toHex(tx.signed.hash())), { cause: error });
-      });
-      const response = sent.getTransactionResponse;
-      if (response?.status !== rpc.Api.GetTransactionStatus.FAILED) {
-        return { value: sent.result.unwrap(), hash: sent.sendTransactionResponse!.hash };
-      }
+      const response = await submit(tx);
+      if (response.status === rpc.Api.GetTransactionStatus.SUCCESS) return sentBy(tx, response);
       const refusal = refused(response.resultXdr);
       if (refusal !== "invokeHostFunctionTrapped") throw new Error(whyRefused(refusal));
-      await new Promise((r) => setTimeout(r, Math.random() * 2_000));
+      await sleep(Math.random() * 2_000);
     }
     throw new Error("Many people are using this contract right now. No money moved. Please try again.");
   });
+}
+
+type Finished = rpc.Api.GetSuccessfulTransactionResponse | rpc.Api.GetFailedTransactionResponse;
+
+/** Hands the transaction in and waits for its outcome, also when an answer on the way is lost. */
+async function submit<T>(tx: contract.AssembledTransaction<contract.Result<T>>): Promise<Finished> {
+  try {
+    return (await tx.signAndSend()).getTransactionResponse as Finished;
+  } catch (error) {
+    const silent =
+      error instanceof BusyError ||
+      error instanceof contract.SentTransaction.Errors.TransactionStillPending;
+    if (!silent || !tx.signed) throw error;
+
+    const signed = tx.signed as Transaction;
+    const hash = toHex(signed.hash());
+    const outcome = async (isOver: () => boolean): Promise<Finished | undefined> => {
+      const found = await outcomeOf(hash, BigInt(signed.timeBounds!.maxTime), isOver);
+      if (found?.status === rpc.Api.GetTransactionStatus.NOT_FOUND) throw new Error(NEVER_RAN);
+      return found;
+    };
+    const stop = Date.now() + LOOK_UP_MS;
+    const found = await outcome(() => Date.now() > stop);
+    if (found) return found;
+
+    const settle = async (isOver: () => boolean) => {
+      const late = await outcome(isOver);
+      if (late?.status === rpc.Api.GetTransactionStatus.FAILED) throw new Error(NEVER_RAN);
+      return late && sentBy(tx, late);
+    };
+    throw new UnclearError(txUrl(hash), settle, { cause: error });
+  }
+}
+
+function sentBy<T>(
+  tx: contract.AssembledTransaction<contract.Result<T>>,
+  { returnValue, txHash }: rpc.Api.GetSuccessfulTransactionResponse,
+): Sent<T> {
+  return { value: tx.options.parseResultXdr(returnValue!).unwrap(), hash: txHash };
 }
 
 /** How the ledger turned down a call that had simulated cleanly. */

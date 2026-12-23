@@ -29,9 +29,9 @@ export function keepFresh(
     action(
       label,
       busy,
-      async () => {
+      async (warn) => {
         try {
-          await run();
+          await run(warn);
         } catch (error) {
           void refresh().catch(fail);
           throw error;

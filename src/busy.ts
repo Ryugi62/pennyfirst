@@ -5,7 +5,7 @@ const ATTEMPTS = 8;
 const FIRST_WAIT_MS = 400;
 const LONGEST_WAIT_MS = 5_000;
 
-const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+export const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** The network was asked several times and did not answer. */
 export class BusyError extends Error {

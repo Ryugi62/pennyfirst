@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import { Horizon, Keypair, rpc } from "@stellar/stellar-sdk";
 import { BusyError, waitOut } from "./busy.ts";
-import { TestnetRpc, ledgerIsPast } from "./network.ts";
+import { TestnetRpc, ledgerIsPast, outcomeOf } from "./network.ts";
 
 // These go through the real SDK. Only the wire is replaced, so the answers have
 // the shape the network gives them, not the shape we expect them to have.
@@ -87,4 +87,28 @@ test("a deadline has passed when the ledger says so, not the clock", async () =>
   assert.equal(await ledgerIsPast(1_000n, at(999)), false);
   assert.equal(await ledgerIsPast(1_000n, at(1_000)), false);
   assert.equal(await ledgerIsPast(1_000n, at(1_010)), true);
+});
+
+// The last answer to a payment is lost. Asking again must end in a certain answer, or in none.
+const HASH = "ab".repeat(32);
+const notFound = (closeTime: number) =>
+  result({ status: "NOT_FOUND", latestLedger: 1, latestLedgerCloseTime: String(closeTime), oldestLedger: 1, oldestLedgerCloseTime: "0" });
+const lookUp = (isOver = () => false) => outcomeOf(HASH, 1_000n, isOver, rpcServer(), noWait);
+
+test("a lost outcome is asked for until the ledger can no longer take the transaction", async () => {
+  const asked = network(...Array(20).fill(unreachable("Failed to fetch")), notFound(999), notFound(1_001));
+  assert.equal((await lookUp())?.status, "NOT_FOUND");
+  assert.equal(asked(), 22);
+});
+
+test("a lost outcome stays unknown while nothing answers", async () => {
+  network(unreachable("Failed to fetch"));
+  let turns = 0;
+  assert.equal(await lookUp(() => ++turns > 3), undefined);
+});
+
+test("a transaction that can still run is not called lost", async () => {
+  network(notFound(999));
+  let turns = 0;
+  assert.equal(await lookUp(() => ++turns > 3), undefined);
 });

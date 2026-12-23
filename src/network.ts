@@ -12,7 +12,7 @@ import {
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
-import { waitOut } from "./busy.ts";
+import { sleep, waitOut } from "./busy.ts";
 import deployment from "../deployments/testnet.json" with { type: "json" };
 
 export const PASSPHRASE = Networks.TESTNET;
@@ -52,6 +52,30 @@ const LEDGER_SECONDS = 5n;
 /** The contract compares deadlines with ledger time, which trails the clock. */
 export async function ledgerIsPast(deadline: bigint, from: rpc.Server = server): Promise<boolean> {
   return BigInt((await from.getLatestLedger()).closeTime) > deadline + LEDGER_SECONDS;
+}
+
+const ASK_AGAIN_MS = 3_000;
+
+/**
+ * What became of a transaction whose answer was lost. NOT_FOUND means it never
+ * ran and never will, because the ledger is past `expires`. Undefined means
+ * still unknown when `isOver` said to stop asking.
+ */
+export async function outcomeOf(
+  hash: string,
+  expires: bigint,
+  isOver: () => boolean,
+  from: rpc.Server = server,
+  wait = sleep,
+): Promise<rpc.Api.GetTransactionResponse | undefined> {
+  while (!isOver()) {
+    // No answer says nothing about the transaction, so ask again.
+    const found = await from.getTransaction(hash).catch(() => undefined);
+    if (found && found.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) return found;
+    if (found && BigInt(found.latestLedgerCloseTime) > expires) return found;
+    await wait(ASK_AGAIN_MS);
+  }
+  return undefined;
 }
 
 export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;

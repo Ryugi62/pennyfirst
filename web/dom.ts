@@ -1,5 +1,8 @@
 import { UnclearError } from "../src/contract.ts";
 
+/** Says what is wrong under the button, while the work goes on. */
+export type Warn = (text: string, lookUp?: string) => void;
+
 type Child = Node | string | null | false | undefined;
 type Props = Record<string, string | boolean | ((event: Event) => void) | undefined>;
 
@@ -22,10 +25,16 @@ export const link = (href: string, text: string) =>
 export function action(
   label: string,
   busy: string,
-  run: () => Promise<void>,
+  run: (warn: Warn) => Promise<void>,
   kind: "primary" | "plain" = "plain",
 ): HTMLElement {
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const warn: Warn = (text, lookUp) => {
+    problem.replaceChildren(text);
+    if (lookUp) problem.append(" ", link(lookUp, "Look it up"));
+    problem.hidden = false;
+    problem.scrollIntoView({ block: "nearest" });
+  };
   const button = h(
     "button",
     {
@@ -36,12 +45,9 @@ export function action(
         button.textContent = busy;
         problem.hidden = true;
         try {
-          await run();
+          await run(warn);
         } catch (error) {
-          problem.replaceChildren((error as Error).message);
-          if (error instanceof UnclearError) problem.append(" ", link(error.url, "Look it up"));
-          problem.hidden = false;
-          problem.scrollIntoView({ block: "nearest" });
+          warn((error as Error).message, error instanceof UnclearError ? error.url : undefined);
         } finally {
           button.removeAttribute("disabled");
           button.textContent = label;
