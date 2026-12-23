@@ -1,14 +1,19 @@
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { type Asset, Keypair, StrKey } from "@stellar/stellar-sdk";
 import { addressKind, splitMuxed, withMemoId } from "../src/address.ts";
 import { fromUnits } from "../src/amount.ts";
 import { type Batch, type Payout, Pennyfirst, State } from "../src/contract.ts";
 import { addToken, assetOf, ledgerIsPast, txUrl } from "../src/network.ts";
 import { bounceReason, fetchFacts } from "../src/preflight.ts";
 import { fromHex } from "../src/secret.ts";
+import { type Signer, WalletError } from "../src/wallet.ts";
+import { type Press, newSession, walletPanel } from "./connect.ts";
 import { action, announce, h, link } from "./dom.ts";
 import { keepFresh } from "./live.ts";
 import { keyFor, rememberKeys } from "./store.ts";
 import { shortDate, track } from "./track.ts";
+
+/** The token's own error code when an account has no trustline for it. */
+const NOT_ADDED = 13;
 
 /** Groups of four are easier to compare. The gaps are only drawn, so a copy has none. */
 const inFours = (address: string) =>
@@ -32,6 +37,18 @@ export function payPage(id: bigint, index: number, codeHex: string) {
     /** What is on the page, or nothing while the payment could not be read. */
     let shown = "";
 
+    /** The wallet this payee connected, and how many requests are waiting for its answer. */
+    const session = newSession();
+    let waiting = 0;
+    async function hold(work: () => Promise<void>) {
+      waiting++;
+      try {
+        await work();
+      } finally {
+        waiting--;
+      }
+    }
+
     const whole = h("p", { class: "note" }, link(`#/batch/${id}`, "See the whole payout list"));
 
     const failed = (error: Error) => {
@@ -52,8 +69,9 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       if (!payout) throw new Error("There is no such payout.");
       // Redraw only on a change, so an open form is not wiped while typing.
       const late = await ledgerIsPast(batch.deadline);
-      const state = JSON.stringify([late, payout.to, payout.state, payout.reason, `${payout.sent}`]);
-      if (state === shown && !force) return;
+      const bounced = payout.state === State.Bounced;
+      const status = [late, payout.to, payout.state, payout.reason, `${payout.sent}`];
+      if (!bounced && JSON.stringify(status) === shown && !force) return;
       const asset = await assetOf(batch.token);
       const facts = await fetchFacts(payout.to);
       const balance = facts?.balances.find((b) =>
@@ -61,16 +79,22 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           ? b.asset_type === "native"
           : "asset_code" in b && b.asset_code === asset.getCode() && b.asset_issuer === asset.getIssuer(),
       )?.balance;
-      if (!isLatest()) return;
+      // A bounced payee may add the token elsewhere, which changes nothing in the contract.
+      const state = JSON.stringify(bounced ? [...status, balance !== undefined] : status);
+      if (!isLatest() || (!force && (state === shown || waiting > 0))) return;
       shown = state;
-      draw(payout, batch, late, asset.getCode(), balance ?? null);
+      draw(payout, batch, late, asset, balance ?? null);
     }
 
-    function draw(p: Payout, batch: Batch, late: boolean, token: string, balance: string | null) {
+    function draw(p: Payout, batch: Batch, late: boolean, asset: Asset, balance: string | null) {
+      const token = asset.getCode();
       const rest = fromUnits(p.amount - p.sent);
       const { account, id: memo } = splitMuxed(p.to);
       const signer = keyFor(p.confirmer);
       const open = p.state === State.Testing || p.state === State.Bounced;
+
+      const canAddToken = p.state === State.Bounced && p.reason === NOT_ADDED && p.confirmer === p.to;
+      const hasAdded = canAddToken && balance !== null;
 
       const heading = {
         [State.Testing]: `Did ${fromUnits(batch.test_amount)} ${token} arrive?`,
@@ -80,7 +104,7 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       }[p.state];
       const explanation = {
         [State.Testing]: `It was sent to the address below. Say yes and the other ${rest} ${token} goes to the same place. Say yes only if you can see it.`,
-        [State.Bounced]: `The test payment could not be delivered. ${bounceReason(p.reason, token)}`,
+        [State.Bounced]: `The test payment could not be delivered. ${hasAdded ? `${token} is added now, so the test can be sent again.` : bounceReason(p.reason, token)}`,
         [State.Paid]: "Nothing more to do.",
         [State.Reclaimed]: "It was not confirmed before the deadline. Contact the sender if you still expect it.",
       }[p.state];
@@ -108,54 +132,79 @@ export function payPage(id: bigint, index: number, codeHex: string) {
                   ? "Passed, but you can answer until the sender takes it back."
                   : shortDate(batch.deadline),
               ),
+            open && !signer && p.confirmer !== account && fact("Your wallet", inFours(p.confirmer), "long"),
           ),
-          open && (signer ? choices(p, signer, token, rest) : signIn(p.confirmer)),
+          open && (signer ? h("div", { class: "choices" }, ...choices(withKey(signer))) : withWallet()),
         ].filter((node): node is HTMLElement => Boolean(node)),
       );
       root.append(whole);
+
+      function withWallet(): HTMLElement {
+        return walletPanel(session, {
+          confirmer: p.confirmer,
+          isElsewhere: p.confirmer !== account,
+          stillThere: `${p.state === State.Testing ? "The other " : ""}${rest} ${token} is still waiting for you.`,
+          choices: (press, wallet) => choices(press, wallet.name, !wallet.install),
+          otherWay: useKey(p.confirmer),
+          hold,
+          reread: () => void live.refresh().catch(() => {}),
+        });
+      }
+
+      /** `opensWindow`: a browser lets a wallet open one window for each press. */
+      function choices(press: Press, wallet = "", opensWindow = false): HTMLElement[] {
+        const once = `${wallet} will ask you to approve. The network fee comes from this wallet.`;
+        const again = async (signer: Signer) => {
+          const { hash, value } = await (await Pennyfirst.connect(signer)).retry(id, index);
+          await done(outcome(value), hash);
+        };
+        const add = async (signer: Signer) => {
+          await addToken(signer, asset);
+          if (opensWindow) return live.refresh(true);
+          try {
+            await again(signer);
+          } catch (error) {
+            if (signer instanceof Keypair) throw error;
+            // The page is drawn again with the token on it, so the message has to outlive this button.
+            session.problem =
+              error instanceof WalletError ? `${token} was added. The test was not sent again.` : (error as Error).message;
+            await live.refresh(true);
+          }
+        };
+        const confirm = async (signer: Signer) => {
+          const app = await Pennyfirst.connect(signer);
+          const { hash } = await app.confirm(id, index, p.to, fromHex(codeHex));
+          await done("The rest was sent.", hash);
+        };
+        return [
+          p.state === State.Testing && press(`Yes, send the other ${rest} ${token}`, "Sending the rest…", confirm, once),
+          canAddToken && hasAdded && press("Send the test again", "Sending the test…", again, once),
+          canAddToken &&
+            !hasAdded &&
+            press(
+              `Add ${token} and try again`,
+              `Adding ${token}…`,
+              add,
+              `${wallet} will ask twice: once to add ${token}, once to send the test again.`,
+            ),
+          elsewhere(press),
+        ].filter((node): node is HTMLElement => Boolean(node));
+      }
     }
 
-    function choices(p: Payout, signer: Keypair, token: string, rest: string): HTMLElement {
-      const box = h("div", { class: "choices" });
-      if (p.state === State.Testing) {
-        box.append(
-          live.act(
-            `Yes, send the other ${rest} ${token}`,
-            "Sending the rest…",
-            async () => {
-              const app = await Pennyfirst.connect(signer);
-              const { hash } = await app.confirm(id, index, p.to, fromHex(codeHex));
-              await done("The rest was sent.", hash);
-            },
-            "primary",
-          ),
-        );
-      } else if (p.reason === 13 && p.confirmer === p.to) {
-        box.append(
-          live.act(
-            `Add ${token} and try again`,
-            `Adding ${token}…`,
-            async () => {
-              const app = await Pennyfirst.connect(signer);
-              await addToken(signer, await assetOf((await app.batch(id)).token));
-              const { hash, value } = await app.retry(id, index);
-              await done(outcome(value), hash);
-            },
-            "primary",
-          ),
-        );
-      }
-      box.append(elsewhere(signer));
-      return box;
-    }
+    /** Signs with a key this browser holds, so there is nobody to ask. */
+    const withKey =
+      (key: Keypair): Press =>
+      (label, busy, run) =>
+        live.act(label, busy, () => hold(() => run(key)), "primary");
 
     const outcome = (state: State) =>
       state === State.Testing ? "The test arrived." : "The test bounced.";
 
-    function elsewhere(signer: Keypair): HTMLElement {
+    function elsewhere(press: Press): HTMLElement {
       const address = h("input", { spellcheck: "false", placeholder: "G…" }) as HTMLInputElement;
       const memo = h("input", { inputmode: "numeric", placeholder: "If the exchange gave you one" }) as HTMLInputElement;
-      const move = async () => {
+      const move = async (signer: Signer) => {
         const to = address.value.trim();
         const memoId = memo.value.trim();
         if (!addressKind(to)) throw new Error("That address is not valid. Check for a missing character.");
@@ -177,17 +226,17 @@ export function payPage(id: bigint, index: number, codeHex: string) {
         h("p", {}, "A new test goes there first. It comes out of your amount."),
         h("label", {}, h("span", {}, "Address"), address),
         h("label", {}, h("span", {}, "Memo id"), memo),
-        live.act("Send a test there", "Sending…", move, "primary"),
+        press("Send a test there", "Sending…", move),
       );
     }
 
-    function signIn(confirmer: string): HTMLElement {
+    /** For test wallets that exist only as a key, such as the ones the demo makes. */
+    function useKey(confirmer: string): HTMLElement {
       const secret = h("input", { type: "password", autocomplete: "off", placeholder: "S…" }) as HTMLInputElement;
       return h(
-        "div",
-        { class: "choices" },
-        h("p", {}, "To answer, sign with this wallet:"),
-        h("code", {}, confirmer),
+        "details",
+        { class: "key" },
+        h("summary", {}, "Use a testnet secret key instead"),
         h(
           "label",
           {},

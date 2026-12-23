@@ -158,6 +158,25 @@ fn test_first_then_the_rest() {
 }
 
 #[test]
+fn confirming_again_pays_nothing_more() {
+    let w = World::new();
+    let ana = w.payee(1);
+    // A second payee keeps money in the contract that a double payment could take.
+    let ben = w.payee(2);
+    let id = w.open(std::vec![
+        w.line(&ana, 1, 300 * ONE),
+        w.line(&ben, 2, 500 * ONE),
+    ]);
+    w.app.confirm(&id, &0, &ana, &w.code(1));
+
+    let again = w.app.try_confirm(&id, &0, &ana, &w.code(1));
+    assert_eq!(again, Err(Ok(Error::WrongState)));
+    assert_eq!(w.token().balance(&ana), 300 * ONE);
+    assert_eq!(w.token().balance(&ben), ONE);
+    w.assert_solvent(&[id]);
+}
+
+#[test]
 fn one_bad_address_does_not_block_the_others() {
     let w = World::new();
     let (ana, ben, dan) = (w.payee(1), w.account(2), w.missing_account(3));

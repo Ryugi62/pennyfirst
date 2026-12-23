@@ -173,7 +173,7 @@ textarea { resize: vertical; }
 details { width: 100%; }
 summary { cursor: pointer; font-weight: 600; padding-block: 0.625rem; width: fit-content; }
 details[open] { display: grid; gap: 1rem; }
-details label, details .action, details p { margin-top: 0.75rem; max-width: 34rem; }
+details label, details .action, details .asks, details p { margin-top: 0.75rem; max-width: 34rem; }
 
 .receipt { margin-top: 1.25rem; font-weight: 600; }
 .receipt:empty { margin: 0; }
@@ -204,3 +204,35 @@ dd { margin: 0; }
 dd code { color: var(--ink); }
 .choices { display: grid; gap: 0.75rem; }
 .choices .primary { width: 100%; }
+
+.wallets { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 0.75rem; overflow: hidden; }
+.wallets li + li { border-top: 1px solid var(--line); }
+.wallets li[hidden] + li { border-top: 0; }
+.wallets :is(button, a) {
+  display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 3.5rem; padding: 0.5rem 1rem;
+  border: 0; border-radius: 0; font-weight: 600; text-align: left; text-decoration: none;
+}
+.wallets :is(button:enabled, a):hover { background: var(--ground); }
+.wallets :focus-visible { outline-offset: -3px; }
+.wallets small { margin-left: auto; font-weight: 400; text-align: right; }
+.wallets .now { opacity: 1; }
+.wallets .now small { color: var(--ink); }
+.wallets .off { opacity: 0.5; }
+.spin { flex: none; width: 1.125rem; height: 1.125rem; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--penny); }
+@media (prefers-reduced-motion: no-preference) { .spin { animation: turn 1s linear infinite; } }
+.wallet { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 0.75rem; }
+:is(.wallets, .wallet) img { flex: none; width: 2rem; height: 2rem; border-radius: 0.5rem; }
+.wallet > div { min-width: 0; }
+.wallet :is(strong, span) { display: block; }
+.wallet span { font-size: 0.875rem; }
+.wallet .ok { color: var(--paid); }
+.wallet .bad { color: var(--wait); }
+.wallet + .ask { margin-top: 0.5rem; }
+.quiet { border: 0; padding: 0 0.25rem; font-weight: 400; font-size: 0.875rem; white-space: nowrap; text-decoration: underline; text-underline-offset: 0.2em; }
+.wallet .quiet { margin-left: auto; }
+:is(.choices, .asks) > .quiet { justify-self: center; }
+.ask h2 { font-size: 1.125rem; }
+.ask p { margin-top: 0.25rem; color: var(--soft); font-size: 0.9375rem; }
+.asks { display: grid; gap: 0.75rem; }
+:is(.choices, .asks) > .problem { margin: 0; }
+.key > label { margin-top: 0; }

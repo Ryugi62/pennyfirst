@@ -11,13 +11,20 @@ export interface Finding {
 /** What the network says about one destination. Null when it does not exist. */
 export type AccountFacts = Pick<Horizon.AccountResponse, "balances" | "data_attr"> | null;
 
-export async function fetchFacts(address: string): Promise<AccountFacts> {
+export async function fetchFacts(address: string): Promise<Horizon.AccountResponse | null> {
   try {
     return await horizon.loadAccount(splitMuxed(address).account);
   } catch (error) {
     if (error instanceof NotFoundError) return null;
     throw error;
   }
+}
+
+/** Whether the account can spend 1 XLM on fees, beyond the 0.5 XLM it must keep per entry. */
+export function canPayFees(facts: Pick<Horizon.AccountResponse, "balances" | "subentry_count"> | null): boolean {
+  const xlm = facts?.balances.find((b) => b.asset_type === "native");
+  if (!facts || !xlm) return false;
+  return Number(xlm.balance) - Number(xlm.selling_liabilities) - (2 + facts.subentry_count) * 0.5 >= 1;
 }
 
 /** Reads each destination and reports what would go wrong, before any money moves. */

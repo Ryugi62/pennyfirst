@@ -2,6 +2,7 @@ import { Keypair, type Transaction, TransactionBuilder, contract, rpc, xdr } fro
 import { BusyError, sleep } from "./busy.ts";
 import { CONTRACT_ID, PASSPHRASE, RPC_URL, outcomeOf, server, txUrl } from "./network.ts";
 import { toHex } from "./secret.ts";
+import { type Signer, WalletError } from "./wallet.ts";
 
 export enum State {
   Bounced = 0,
@@ -62,40 +63,54 @@ export interface Sent<T> {
   hash: string;
 }
 
+/** The deployed contract never changes, so its interface is read once. */
+let interfaceRead: contract.Spec | undefined;
+
 /** The contract, called as `signer`. Without a signer it can only read. */
 export class Pennyfirst {
-  private constructor(private readonly client: contract.Client & Methods) {}
+  private constructor(
+    private readonly client: contract.Client & Methods,
+    private readonly attempts: number,
+  ) {}
 
-  static async connect(signer?: Keypair): Promise<Pennyfirst> {
-    const client = await contract.Client.from<Methods>({
+  static async connect(signer?: Signer): Promise<Pennyfirst> {
+    const options: contract.ClientOptions = {
       contractId: CONTRACT_ID,
       networkPassphrase: PASSPHRASE,
       rpcUrl: RPC_URL,
       server,
-      ...(signer && { publicKey: signer.publicKey(), signTransaction: signer }),
-    });
-    return new Pennyfirst(client);
+      ...(signer && {
+        publicKey: signer.publicKey(),
+        signTransaction: signer instanceof Keypair ? signer : signer.signTransaction,
+      }),
+    };
+    const client = interfaceRead
+      ? (new contract.Client(interfaceRead, options) as contract.Client & Methods)
+      : await contract.Client.from<Methods>({ ...options, contractId: CONTRACT_ID });
+    interfaceRead = client.spec;
+    // Each attempt needs a new signature, and a person should not be asked over and over.
+    return new Pennyfirst(client, signer instanceof Keypair ? MAX_ATTEMPTS : 1);
   }
 
   /** The deadline counts from each attempt, so waiting in a crowd does not use it up. */
   open({ seconds, ...args }: Omit<Parameters<Methods["open"]>[0], "deadline"> & { seconds: number }) {
     const deadline = () => BigInt(Math.floor(Date.now() / 1000 + seconds));
-    return send(() => this.client.open({ ...args, deadline: deadline() }));
+    return send(() => this.client.open({ ...args, deadline: deadline() }), this.attempts);
   }
   confirm(batch: bigint, index: number, to: string, code: Uint8Array) {
-    return send(() => this.client.confirm({ batch, index, to, code }));
+    return send(() => this.client.confirm({ batch, index, to, code }), this.attempts);
   }
   repoint(batch: bigint, index: number, to: string, code: Uint8Array) {
-    return send(() => this.client.repoint({ batch, index, to, code }));
+    return send(() => this.client.repoint({ batch, index, to, code }), this.attempts);
   }
   retry(batch: bigint, index: number) {
-    return send(() => this.client.retry({ batch, index }));
+    return send(() => this.client.retry({ batch, index }), this.attempts);
   }
   amend(batch: bigint, index: number, payee: NewPayout) {
-    return send(() => this.client.amend({ batch, index, payee }));
+    return send(() => this.client.amend({ batch, index, payee }), this.attempts);
   }
   reclaim(batch: bigint) {
-    return send(() => this.client.reclaim({ batch }));
+    return send(() => this.client.reclaim({ batch }), this.attempts);
   }
   batch(batch: bigint) {
     return read(() => this.client.batch({ batch }));
@@ -145,9 +160,10 @@ const MAX_ATTEMPTS = 12;
  */
 async function send<T>(
   call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
+  attempts: number,
 ): Promise<Sent<T>> {
   return explain(async () => {
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       const tx = await call();
       tx.result.unwrap(); // a call that fails in simulation is never submitted
       reserveRoom(tx);
@@ -261,7 +277,7 @@ async function explain<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof UnclearError) throw error;
+    if (error instanceof UnclearError || error instanceof WalletError) throw error;
     const text = error instanceof Error ? error.message : String(error);
     const code = /Error\(Contract, #(\d+)\)/.exec(text)?.[1];
     const message =

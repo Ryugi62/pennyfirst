@@ -21,9 +21,24 @@
     "tsx": "^4.23.16"
   },
   "devDependencies": {
+    "@creit.tech/stellar-wallets-kit": "2.8.0",
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",
     "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
+  },
+  "overrides": {
+    "@creit.tech/stellar-wallets-kit": {
+      "@reown/appkit": "file:./web/unused",
+      "@hot-wallet/sdk": "file:./web/unused",
+      "@trezor/connect-web": "file:./web/unused",
+      "@ledgerhq/hw-app-str": "file:./web/unused",
+      "@ledgerhq/hw-transport": "file:./web/unused",
+      "@ledgerhq/hw-transport-webusb": "file:./web/unused",
+      "@metamask/connect-stellar": "file:./web/unused",
+      "@walletconnect/sign-client": "file:./web/unused",
+      "@walletconnect/types": "file:./web/unused",
+      "@lobstrco/signer-extension-api": "file:./web/unused"
+    }
   }
 }

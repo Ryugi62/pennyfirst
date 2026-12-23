@@ -8,12 +8,14 @@ import {
   Networks,
   NotFoundError,
   Operation,
+  type Transaction,
   TransactionBuilder,
   contract,
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
 import { sleep, waitOut } from "./busy.ts";
+import type { Signer } from "./wallet.ts";
 import deployment from "../deployments/testnet.json" with { type: "json" };
 
 export const PASSPHRASE = Networks.TESTNET;
@@ -112,9 +114,15 @@ async function accountExists(address: string, from: Horizon.Server): Promise<boo
   }
 }
 
+/** Long enough for a person to read the request in their wallet and approve it. */
+const SIGN_SECONDS = 300;
+
+const signedBy = async (wallet: Exclude<Signer, Keypair>, tx: Transaction) =>
+  TransactionBuilder.fromXdr((await wallet.signTransaction(tx.toXdr())).signedTxXdr, PASSPHRASE);
+
 /** Builds, signs and submits a classic transaction. Returns its hash. */
 export async function submitClassic(
-  source: Keypair,
+  source: Signer,
   operations: xdr.Operation[],
   coSigners: Keypair[] = [],
 ): Promise<string> {
@@ -124,8 +132,9 @@ export async function submitClassic(
     networkPassphrase: PASSPHRASE,
   });
   for (const op of operations) builder.addOperation(op);
-  const tx = builder.setTimeout(60).build();
-  tx.sign(source, ...coSigners);
+  const built = builder.setTimeout(SIGN_SECONDS).build();
+  const tx = source instanceof Keypair ? built : await signedBy(source, built);
+  tx.sign(...(source instanceof Keypair ? [source] : []), ...coSigners);
   const { hash } = await horizon.submitTransaction(tx);
   return hash;
 }
@@ -157,7 +166,7 @@ export async function deployAssetContract(payer: Keypair, asset: Asset): Promise
 }
 
 /** Adds a trustline, so the account can hold the asset. */
-export function addToken(account: Keypair, asset: Asset): Promise<string> {
+export function addToken(account: Signer, asset: Asset): Promise<string> {
   return submitClassic(account, [Operation.changeTrust({ asset })]);
 }
 
