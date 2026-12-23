@@ -2,7 +2,7 @@ import { splitMuxed, addressKind, short, withMemoId } from "../src/address.ts";
 import { fromUnits } from "../src/amount.ts";
 import { type Batch, type Payout, Pennyfirst, State } from "../src/contract.ts";
 import { CONTRACT_ID, assetOf, contractUrl, ledgerIsPast, txUrl } from "../src/network.ts";
-import { NOT_ADDED, NO_ACCOUNT, nextStep } from "../src/next.ts";
+import { NO_ACCOUNT, nextStep } from "../src/next.ts";
 import { hashCode, newCode, payeePath, toHex } from "../src/secret.ts";
 import { announce, h, link } from "./dom.ts";
 import { keepFresh } from "./live.ts";
@@ -64,14 +64,14 @@ export function batchPage(id: bigint) {
 
       const people = payouts.map((p, i) => {
         const mine = codeFor(p.code_hash);
-        const canOpen = Boolean(mine && keyFor(p.confirmer));
         return {
           mine,
           name: mine?.name ?? `Payee ${i + 1}`,
           state: p.state,
           reason: p.reason,
-          canOpen,
-          canAddToken: canOpen && p.reason === NOT_ADDED && p.confirmer === p.to,
+          hasLink: Boolean(mine),
+          canOpen: Boolean(mine && keyFor(p.confirmer)),
+          ownWallet: p.confirmer === p.to,
         };
       });
       const step = nextStep({
