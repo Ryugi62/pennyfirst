@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import { Horizon, Keypair, rpc } from "@stellar/stellar-sdk";
 import { BusyError, waitOut } from "./busy.ts";
-import { TestnetRpc, ledgerIsPast, outcomeOf } from "./network.ts";
+import { TestnetRpc, fund, ledgerIsPast, outcomeOf } from "./network.ts";
 
 // These go through the real SDK. Only the wire is replaced, so the answers have
 // the shape the network gives them, not the shape we expect them to have.
@@ -79,6 +79,32 @@ test("Horizon is waited out too", async () => {
   const horizon = waitOut(new Horizon.Server("https://horizon.test"), noWait);
   await horizon.loadAccount(address);
   assert.equal(asked(), 2);
+});
+
+// Creating a test account is the first step of a run, before any money moves.
+const testnet = () => waitOut(new Horizon.Server("https://horizon.test"), noWait);
+const ADDRESS = Keypair.random().publicKey();
+const NO_RESPONSE = "The Stellar test network did not respond. Wait a moment, then run it again.";
+const missing = json({ status: 404, title: "Resource Missing" }, 404);
+
+test("a server error while creating a test account says what to do", async () => {
+  for (const broken of [json({ status: 500 }, 500), () => new Response("<h1>Oops</h1>", { status: 500 })]) {
+    network(broken, missing);
+    await assert.rejects(fund(ADDRESS, testnet()), { message: NO_RESPONSE });
+    network(broken); // The check whether the account exists fails the same way.
+    await assert.rejects(fund(ADDRESS, testnet()), { message: NO_RESPONSE });
+    mock.restoreAll();
+  }
+});
+
+test("a server error after the account was created is not a failure", async () => {
+  network(json({}, 500), json({ account_id: ADDRESS, sequence: "1", balances: [] }));
+  await fund(ADDRESS, testnet());
+});
+
+test("a refusal to create a test account is not called a silent network", async () => {
+  network(json({ status: 400, title: "Bad Request" }, 400), missing);
+  await assert.rejects(fund(ADDRESS, testnet()), (error: Error) => error.message !== NO_RESPONSE);
 });
 
 test("a deadline has passed when the ledger says so, not the clock", async () => {

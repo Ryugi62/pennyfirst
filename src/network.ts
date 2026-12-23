@@ -4,6 +4,7 @@ import {
   BASE_FEE,
   Horizon,
   Keypair,
+  NetworkError,
   Networks,
   NotFoundError,
   Operation,
@@ -82,18 +83,28 @@ export const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/
 export const contractUrl = (id: string) => `https://stellar.expert/explorer/testnet/contract/${id}`;
 
 /** Creates and funds an account with testnet XLM. */
-export async function fund(address: string): Promise<void> {
+export async function fund(address: string, from = horizon): Promise<void> {
   try {
-    await horizon.friendbot(address).call();
+    await from.friendbot(address).call().catch(async (error: unknown) => {
+      // Asked again after a lost answer, it refuses because the account is already funded.
+      if (!(await accountExists(address, from))) throw error;
+    });
   } catch (error) {
-    // Asked again after a lost answer, it refuses because the account is already funded.
-    if (!(await accountExists(address))) throw error;
+    if (!isServerError(error)) throw error;
+    throw new Error("The Stellar test network did not respond. Wait a moment, then run it again.", { cause: error });
   }
 }
 
-async function accountExists(address: string): Promise<boolean> {
+/** The SDK keeps the body of a refused request, not its status. A refusal by Horizon names its status there. */
+function isServerError(error: unknown): boolean {
+  if (!(error instanceof NetworkError) || error instanceof NotFoundError) return false;
+  const status = (error.response as { status?: number } | undefined)?.status;
+  return status === undefined || status >= 500;
+}
+
+async function accountExists(address: string, from: Horizon.Server): Promise<boolean> {
   try {
-    await horizon.loadAccount(address);
+    await from.loadAccount(address);
     return true;
   } catch (error) {
     if (error instanceof NotFoundError) return false;
