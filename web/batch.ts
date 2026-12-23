@@ -2,23 +2,24 @@ import { splitMuxed, addressKind, short, withMemoId } from "../src/address.ts";
 import { fromUnits } from "../src/amount.ts";
 import { type Batch, type Payout, Pennyfirst, State } from "../src/contract.ts";
 import { CONTRACT_ID, assetOf, contractUrl, ledgerIsPast, txUrl } from "../src/network.ts";
-import { bounceReason } from "../src/preflight.ts";
+import { NOT_ADDED, NO_ACCOUNT, nextStep } from "../src/next.ts";
 import { hashCode, newCode, payeePath, toHex } from "../src/secret.ts";
 import { announce, h, link } from "./dom.ts";
 import { keepFresh } from "./live.ts";
 import { codeFor, keepCodes, keyFor } from "./store.ts";
-import { statusText, track } from "./track.ts";
+import { headline, shortDate, statusText, track } from "./track.ts";
 
 type Mine = NonNullable<ReturnType<typeof codeFor>>;
 
 export function batchPage(id: bigint) {
   return (root: HTMLElement) => {
     const title = h("h1", {}, "Loading the payout list…");
-    const summary = h("p", { class: "lead" });
-    const rows = h("ul", { class: "payees" });
+    const summary = h("dl", { class: "sums", hidden: true });
+    const next = h("p", { class: "next", hidden: true });
+    const rows = h("ul", { class: "payees", hidden: true });
     const footer = h("div", { class: "foot" });
     const receipt = h("p", { class: "receipt", role: "status" });
-    root.append(title, summary, rows, receipt, footer);
+    root.append(title, summary, next, rows, receipt, footer);
 
     let code = "";
     let shown = "";
@@ -53,35 +54,49 @@ export function batchPage(id: bigint) {
       const open = payouts.filter((p) => p.state === State.Testing || p.state === State.Bounced);
       const held = open.reduce((sum, p) => sum + p.amount - p.sent, 0n);
       title.textContent = `${fromUnits(total)} ${code} to ${payouts.length} ${payouts.length === 1 ? "person" : "people"}`;
-      const until = new Date(Number(batch.deadline) * 1000).toLocaleString("en", {
-        dateStyle: "medium",
-        timeStyle: "short",
+      const sent = payouts.reduce((sum, p) => sum + p.sent, 0n);
+      const sum = (name: string, value: string) => h("div", {}, h("dt", {}, name), h("dd", {}, value));
+      summary.replaceChildren(
+        sum("Sent", `${fromUnits(sent)} ${code}`),
+        sum("Held by the contract", `${fromUnits(held)} ${code}`),
+        sum("Confirm by", shortDate(batch.deadline)),
+      );
+
+      const people = payouts.map((p, i) => {
+        const mine = codeFor(p.code_hash);
+        const canOpen = Boolean(mine && keyFor(p.confirmer));
+        return {
+          mine,
+          name: mine?.name ?? `Payee ${i + 1}`,
+          state: p.state,
+          reason: p.reason,
+          canOpen,
+          canAddToken: canOpen && p.reason === NOT_ADDED && p.confirmer === p.to,
+        };
       });
-      summary.textContent =
-        held === 0n
-          ? "Everything is settled."
-          : late
-            ? `${fromUnits(held)} ${code} was not confirmed by ${until}. The sender can take it back.`
-            : `${fromUnits(held)} ${code} is held by the contract. People can confirm until ${until}.`;
+      const step = nextStep({
+        rows: people,
+        late,
+        held: `${fromUnits(held)} ${code}`,
+        code,
+        isSender: Boolean(organizer),
+      });
+      next.textContent = step?.text ?? "";
+      next.hidden = !step;
+      summary.hidden = rows.hidden = false;
 
       rows.replaceChildren(
         ...payouts.map((p, i) => {
-          const mine = codeFor(p.code_hash);
+          const { mine, name } = people[i]!;
           const { account, id: memo } = splitMuxed(p.to);
           return h(
             "li",
             {},
-            h(
-              "div",
-              { class: "who" },
-              h("strong", {}, mine?.name ?? `Payee ${i + 1}`),
-              h("span", { class: "amount" }, `${fromUnits(p.amount)} ${code}`),
-            ),
+            headline(name, p.state, `${fromUnits(p.amount)} ${code}`),
             h("code", { title: p.to }, short(account), memo && ` memo ${memo}`),
             track(p.state),
             h("p", { class: "state" }, statusText(p, code)),
-            p.state === State.Bounced && h("p", { class: "why" }, bounceReason(p.reason, code)),
-            mine && controls(batch, p, i, mine),
+            mine && controls(batch, p, i, mine, step?.press === i),
             resultFor(i),
           );
         }),
@@ -106,14 +121,14 @@ export function batchPage(id: bigint) {
       );
     }
 
-    function controls(batch: Batch, p: Payout, i: number, { name, code: secret }: Mine): HTMLElement | null {
+    function controls(batch: Batch, p: Payout, i: number, { name, code: secret }: Mine, isNext: boolean): HTMLElement | null {
       if (p.state !== State.Testing && p.state !== State.Bounced) return null;
       const organizer = keyFor(batch.organizer);
       const path = payeePath(id, i, secret);
       const canAct = keyFor(p.confirmer);
       const box = h("div", { class: "buttons" });
-      if (canAct) box.append(link(path, `Open ${name}'s page`));
-      if (p.reason !== 100) {
+      if (canAct) box.append(link(path, `Open ${name}'s page`, isNext ? "primary" : undefined));
+      if (p.reason !== NO_ACCOUNT) {
         box.append(
           live.act("Copy private link", "Copied", async () => {
             await navigator.clipboard.writeText(new URL(path, location.href).href);
@@ -173,7 +188,9 @@ export function batchPage(id: bigint) {
     }
 
     const fail = (error: Error) => {
-      if (!shown) title.textContent = error.message;
+      if (shown) return;
+      title.textContent = error.message;
+      footer.replaceChildren(h("p", {}, link("#/", "Go to the start")));
     };
     const live = keepFresh(read, fail);
     return live.stop;

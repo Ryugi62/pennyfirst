@@ -1,19 +1,25 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { addressKind, splitMuxed, withMemoId } from "../src/address.ts";
 import { fromUnits } from "../src/amount.ts";
-import { type Payout, Pennyfirst, State } from "../src/contract.ts";
-import { addToken, assetOf, txUrl } from "../src/network.ts";
+import { type Batch, type Payout, Pennyfirst, State } from "../src/contract.ts";
+import { addToken, assetOf, ledgerIsPast, txUrl } from "../src/network.ts";
 import { bounceReason, fetchFacts } from "../src/preflight.ts";
 import { fromHex } from "../src/secret.ts";
 import { action, announce, h, link } from "./dom.ts";
 import { keepFresh } from "./live.ts";
 import { keyFor, rememberKeys } from "./store.ts";
-import { track } from "./track.ts";
+import { shortDate, track } from "./track.ts";
+
+/** Groups of four are easier to compare. The gaps are only drawn, so a copy has none. */
+const inFours = (address: string) =>
+  h("code", { class: "fours" }, ...address.match(/.{1,4}/g)!.flatMap((four) => [h("span", {}, four), h("wbr")]));
 
 /** What a payee sees when they open their private link. */
 export function payPage(id: bigint, index: number, codeHex: string) {
   return (root: HTMLElement) => {
     root.classList.add("narrow");
+    const card = h("div", { class: "card" }, h("h1", {}, "Loading your payment…"));
+    root.append(card);
 
     const receipt = h("p", { class: "receipt", role: "status" });
 
@@ -26,9 +32,12 @@ export function payPage(id: bigint, index: number, codeHex: string) {
     /** What is on the page, or nothing while the payment could not be read. */
     let shown = "";
 
+    const whole = h("p", { class: "note" }, link(`#/batch/${id}`, "See the whole payout list"));
+
     const failed = (error: Error) => {
       shown = "";
-      root.replaceChildren(
+      whole.remove();
+      card.replaceChildren(
         h("h1", {}, "This payment could not be loaded"),
         h("p", { class: "lead" }, error.message),
         receipt,
@@ -42,7 +51,8 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       const payout = payouts[index];
       if (!payout) throw new Error("There is no such payout.");
       // Redraw only on a change, so an open form is not wiped while typing.
-      const state = JSON.stringify([payout.to, payout.state, payout.reason, `${payout.sent}`]);
+      const late = await ledgerIsPast(batch.deadline);
+      const state = JSON.stringify([late, payout.to, payout.state, payout.reason, `${payout.sent}`]);
       if (state === shown && !force) return;
       const asset = await assetOf(batch.token);
       const facts = await fetchFacts(payout.to);
@@ -53,17 +63,17 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       )?.balance;
       if (!isLatest()) return;
       shown = state;
-      draw(payout, batch.test_amount, asset.getCode(), balance ?? null);
+      draw(payout, batch, late, asset.getCode(), balance ?? null);
     }
 
-    function draw(p: Payout, test: bigint, token: string, balance: string | null) {
+    function draw(p: Payout, batch: Batch, late: boolean, token: string, balance: string | null) {
       const rest = fromUnits(p.amount - p.sent);
       const { account, id: memo } = splitMuxed(p.to);
       const signer = keyFor(p.confirmer);
       const open = p.state === State.Testing || p.state === State.Bounced;
 
       const heading = {
-        [State.Testing]: `Did ${fromUnits(test)} ${token} arrive?`,
+        [State.Testing]: `Did ${fromUnits(batch.test_amount)} ${token} arrive?`,
         [State.Bounced]: `${rest} ${token} is waiting for you`,
         [State.Paid]: `You have been paid ${fromUnits(p.amount)} ${token}`,
         [State.Reclaimed]: "The sender took this payment back",
@@ -75,7 +85,10 @@ export function payPage(id: bigint, index: number, codeHex: string) {
         [State.Reclaimed]: "It was not confirmed before the deadline. Contact the sender if you still expect it.",
       }[p.state];
 
-      root.replaceChildren(
+      const fact = (name: string, value: Node | string, kind?: string) =>
+        h("div", { class: kind }, h("dt", {}, name), h("dd", {}, value));
+
+      card.replaceChildren(
         ...[
           h("h1", {}, heading),
           track(p.state),
@@ -84,20 +97,22 @@ export function payPage(id: bigint, index: number, codeHex: string) {
           h(
             "dl",
             {},
-            h("dt", {}, "Address"),
-            h("dd", {}, h("code", {}, account)),
-            ...(memo ? [h("dt", {}, "Memo id"), h("dd", {}, h("code", {}, memo))] : []),
-            ...(balance !== null
-              ? [
-                  h("dt", {}, memo ? "Exchange account holds" : "It now holds"),
-                  h("dd", {}, `${balance.replace(/\.?0+$/, "")} ${token}`),
-                ]
-              : []),
+            fact("Address", inFours(account), "long"),
+            memo && fact("Memo id", h("code", {}, memo)),
+            balance !== null &&
+              fact(memo ? "Exchange account holds" : "It now holds", `${balance.replace(/\.?0+$/, "")} ${token}`),
+            open &&
+              fact(
+                "Answer by",
+                late
+                  ? "Passed, but you can answer until the sender takes it back."
+                  : shortDate(batch.deadline),
+              ),
           ),
           open && (signer ? choices(p, signer, token, rest) : signIn(p.confirmer)),
-          h("p", { class: "note" }, link(`#/batch/${id}`, "See the whole payout list")),
         ].filter((node): node is HTMLElement => Boolean(node)),
       );
+      root.append(whole);
     }
 
     function choices(p: Payout, signer: Keypair, token: string, rest: string): HTMLElement {
@@ -196,7 +211,6 @@ export function payPage(id: bigint, index: number, codeHex: string) {
       );
     }
 
-    root.append(h("h1", {}, "Loading your payment…"));
     const live = keepFresh(read, (error) => {
       if (!shown) failed(error);
     });

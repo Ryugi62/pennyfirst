@@ -18,8 +18,8 @@ export function h(tag: string, props: Props = {}, ...children: Child[]): HTMLEle
   return element;
 }
 
-export const link = (href: string, text: string) =>
-  h("a", href.startsWith("#") ? { href } : { href, target: "_blank", rel: "noopener" }, text);
+export const link = (href: string, text: string, kind?: "primary") =>
+  h("a", { href, class: kind, ...(!href.startsWith("#") && { target: "_blank", rel: "noopener" }) }, text);
 
 /** A button that shows progress while its work runs, and the error if it fails. */
 export function action(

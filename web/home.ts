@@ -7,7 +7,8 @@ import { openBatch } from "../src/open.ts";
 import { preflight } from "../src/preflight.ts";
 import { type Warn, action, h } from "./dom.ts";
 import { keepCodes, organizerKey, rememberKeys } from "./store.ts";
-import { track } from "./track.ts";
+import { stepList } from "./steps.ts";
+import { headline, track } from "./track.ts";
 
 const DEMO_SECONDS = 600;
 
@@ -53,27 +54,36 @@ type Order = Parameters<typeof openBatch> extends [...infer Order, unknown?] ? O
 type OpenAndShow = (warn: Warn, ...order: Order) => Promise<void>;
 
 function demoButton(openAndShow: OpenAndShow): HTMLElement {
-  const step = h("p", { class: "step", role: "status" });
+  const steps = stepList([
+    "Create six test accounts",
+    "Issue a demo dollar",
+    "Make it usable from contracts",
+    "Send four test payments",
+  ]);
+  const note = h("p", { class: "note" }, "Takes about 30 seconds, longer when others run it at the same time. No wallet needed, and every payment is a real testnet transaction.");
   const start = async (warn: Warn) => {
+    note.hidden = true;
+    steps.start();
     try {
-      const world = await createDemoWorld((text) => (step.textContent = `${text}…`));
+      const world = await createDemoWorld(steps.next);
       rememberKeys(world.organizer, world.ana, world.ben, world.chloe);
-      step.textContent = "Sending four test payments…";
+      steps.next();
       const unclear: Warn = (text, lookUp) => {
-        step.textContent = "Finding out what happened…";
+        steps.rename("Finding out what happened");
         warn(text, lookUp);
       };
       await openAndShow(unclear, world.organizer, world.asset, world.lines, DEMO_TEST_AMOUNT, DEMO_SECONDS);
-    } finally {
-      step.textContent = "";
+    } catch (error) {
+      steps.fail();
+      throw error;
     }
   };
   return h(
     "div",
     { class: "start" },
     action("Run it with test money", "Setting up…", start, "primary"),
-    step,
-    h("p", { class: "note" }, "Takes about 30 seconds, longer when others run it at the same time. No wallet needed, and every payment is a real testnet transaction."),
+    steps.element,
+    note,
   );
 }
 
@@ -82,15 +92,16 @@ function example(): HTMLElement {
     h(
       "li",
       {},
-      h("div", { class: "who" }, h("strong", {}, name), h("span", { class: "amount" }, amount)),
+      headline(name, state, `${amount} DEMOUSD`),
       track(state, true),
       h("p", { class: "state" }, text),
     );
   return h(
     "ul",
     { class: "payees example", "aria-label": "Example of a payout list" },
+    h("li", { class: "sum" }, h("span", {}, "Example payout list"), h("span", {}, "625 DEMOUSD")),
     row("Ana", "300", State.Paid, "Said yes. Paid in full."),
-    row("Chloe", "125", State.Testing, "Test arrived. 124 waits for a yes."),
+    row("Chloe", "125", State.Testing, "Test arrived. 124 DEMOUSD waits for a yes."),
     row("Ben", "200", State.Bounced, "Has not added this token yet. Nothing lost."),
   );
 }
@@ -148,22 +159,30 @@ function ownList(openAndShow: OpenAndShow): HTMLElement {
   return h(
     "section",
     { class: "own" },
-    h("h2", {}, "Try your own list"),
-    h("p", {}, "This browser gets its own test account with 10,000 test XLM to pay from."),
-    field("People", list, `One per line: ${LIST_FORMAT}`),
     h(
       "div",
-      { class: "fields" },
-      field("Token", token, "XLM or CODE:ISSUER"),
-      field("Test payment", test),
-      field("Days to confirm", days),
+      {},
+      h("h2", {}, "Try your own list"),
+      h("p", {}, "This browser gets its own test account with 10,000 test XLM to pay from."),
     ),
     h(
       "div",
-      { class: "buttons" },
-      action("Check addresses", "Checking…", async () => void (await check())),
-      action("Lock the money and send tests", "Sending…", open, "primary"),
+      { class: "card" },
+      field("People", list, `One per line: ${LIST_FORMAT}`),
+      h(
+        "div",
+        { class: "fields" },
+        field("Token", token, "XLM or CODE:ISSUER"),
+        field("Test payment", test),
+        field("Days to confirm", days),
+      ),
+      h(
+        "div",
+        { class: "buttons" },
+        action("Check addresses", "Checking…", async () => void (await check())),
+        action("Lock the money and send tests", "Sending…", open, "primary"),
+      ),
+      report,
     ),
-    report,
   );
 }
