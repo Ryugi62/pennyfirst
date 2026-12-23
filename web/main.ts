@@ -29,5 +29,7 @@ function route() {
   scrollTo(0, 0);
 }
 
+// A page starts at its top, or at the text that needs reading. Not where a reload left it.
+history.scrollRestoration = "manual";
 addEventListener("hashchange", route);
 route();

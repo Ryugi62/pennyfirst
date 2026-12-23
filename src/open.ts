@@ -1,5 +1,5 @@
 import type { Asset, Keypair } from "@stellar/stellar-sdk";
-import { Pennyfirst, type Sent } from "./contract.ts";
+import { type OnHanded, Pennyfirst, type Sent } from "./contract.ts";
 import type { Line } from "./list.ts";
 import { assetContract } from "./network.ts";
 import { hashCode, newCode } from "./secret.ts";
@@ -25,6 +25,7 @@ export async function openBatch(
   seconds: number,
   /** Gets the codes before anything is sent. They exist nowhere else if the answer is lost. */
   keep: (kept: Kept[]) => void = () => {},
+  onHanded?: OnHanded,
 ): Promise<OpenedBatch> {
   const codes = lines.map(newCode);
   const payouts = await Promise.all(
@@ -43,6 +44,6 @@ export async function openBatch(
     test_amount: testAmount,
     seconds,
     payouts,
-  });
+  }, onHanded);
   return { ...sent, codes };
 }

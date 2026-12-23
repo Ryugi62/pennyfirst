@@ -1,4 +1,4 @@
-import { Keypair, type Transaction, TransactionBuilder, contract, rpc, xdr } from "@stellar/stellar-sdk";
+import { Keypair, type Transaction, TransactionBuilder, contract, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { BusyError, sleep } from "./busy.ts";
 import { CONTRACT_ID, PASSPHRASE, RPC_URL, outcomeOf, server, txUrl } from "./network.ts";
 import { toHex } from "./secret.ts";
@@ -63,6 +63,16 @@ export interface Sent<T> {
   hash: string;
 }
 
+/** A signed transaction, as much of it as it takes to ask later what became of it. */
+export interface Handed {
+  hash: string;
+  /** Ledger time in seconds after which it can no longer run. */
+  expires: number;
+}
+
+/** Told about each transaction right before it is handed in. Throwing keeps it from being sent. */
+export type OnHanded = (handed: Handed) => void;
+
 /** The deployed contract never changes, so its interface is read once. */
 let interfaceRead: contract.Spec | undefined;
 
@@ -93,9 +103,12 @@ export class Pennyfirst {
   }
 
   /** The deadline counts from each attempt, so waiting in a crowd does not use it up. */
-  open({ seconds, ...args }: Omit<Parameters<Methods["open"]>[0], "deadline"> & { seconds: number }) {
+  open(
+    { seconds, ...args }: Omit<Parameters<Methods["open"]>[0], "deadline"> & { seconds: number },
+    onHanded?: OnHanded,
+  ) {
     const deadline = () => BigInt(Math.floor(Date.now() / 1000 + seconds));
-    return send(() => this.client.open({ ...args, deadline: deadline() }), this.attempts);
+    return send(() => this.client.open({ ...args, deadline: deadline() }), this.attempts, onHanded);
   }
   confirm(batch: bigint, index: number, to: string, code: Uint8Array) {
     return send(() => this.client.confirm({ batch, index, to, code }), this.attempts);
@@ -145,6 +158,8 @@ export class UnclearError extends Error {
 
 /** How long to keep asking before saying that the outcome is unclear. */
 const LOOK_UP_MS = 15_000;
+const TOO_OLD =
+  "This was sent too long ago for the network to say what became of it. Look at the sending account before you send it again.";
 const NEVER_RAN = "This did not go through. No money moved. You can send it again.";
 
 /** Enough for a dozen people pressing at once: each ledger lets one of them through. */
@@ -161,13 +176,14 @@ const MAX_ATTEMPTS = 12;
 async function send<T>(
   call: () => Promise<contract.AssembledTransaction<contract.Result<T>>>,
   attempts: number,
+  onHanded?: OnHanded,
 ): Promise<Sent<T>> {
   return explain(async () => {
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const tx = await call();
       tx.result.unwrap(); // a call that fails in simulation is never submitted
       reserveRoom(tx);
-      const response = await submit(tx);
+      const response = await submit(tx, onHanded);
       if (response.status === rpc.Api.GetTransactionStatus.SUCCESS) return sentBy(tx, response);
       const refusal = refused(response.resultXdr);
       if (refusal !== "invokeHostFunctionTrapped") throw new Error(whyRefused(refusal));
@@ -180,33 +196,54 @@ async function send<T>(
 type Finished = rpc.Api.GetSuccessfulTransactionResponse | rpc.Api.GetFailedTransactionResponse;
 
 /** Hands the transaction in and waits for its outcome, also when an answer on the way is lost. */
-async function submit<T>(tx: contract.AssembledTransaction<contract.Result<T>>): Promise<Finished> {
+async function submit<T>(
+  tx: contract.AssembledTransaction<contract.Result<T>>,
+  onHanded?: OnHanded,
+): Promise<Finished> {
+  await tx.sign();
+  const signed = tx.signed as Transaction;
+  const handed = { hash: toHex(signed.hash()), expires: Number(signed.timeBounds!.maxTime) };
+  onHanded?.(handed);
   try {
-    return (await tx.signAndSend()).getTransactionResponse as Finished;
+    return (await tx.send()).getTransactionResponse as Finished;
   } catch (error) {
     const silent =
       error instanceof BusyError ||
       error instanceof contract.SentTransaction.Errors.TransactionStillPending;
-    if (!silent || !tx.signed) throw error;
+    if (!silent) throw error;
 
-    const signed = tx.signed as Transaction;
-    const hash = toHex(signed.hash());
-    const outcome = async (isOver: () => boolean): Promise<Finished | undefined> => {
-      const found = await outcomeOf(hash, BigInt(signed.timeBounds!.maxTime), isOver);
-      if (found?.status === rpc.Api.GetTransactionStatus.NOT_FOUND) throw new Error(NEVER_RAN);
-      return found;
-    };
     const stop = Date.now() + LOOK_UP_MS;
-    const found = await outcome(() => Date.now() > stop);
+    const found = await outcomeOf(handed.hash, BigInt(handed.expires), () => Date.now() > stop);
+    if (found?.status === rpc.Api.GetTransactionStatus.NOT_FOUND) throw new Error(NEVER_RAN);
     if (found) return found;
 
     const settle = async (isOver: () => boolean) => {
-      const late = await outcome(isOver);
-      if (late?.status === rpc.Api.GetTransactionStatus.FAILED) throw new Error(NEVER_RAN);
+      const late = await successOf(handed, isOver);
       return late && sentBy(tx, late);
     };
-    throw new UnclearError(txUrl(hash), settle, { cause: error });
+    throw new UnclearError(txUrl(handed.hash), settle, { cause: error });
   }
+}
+
+/** Asks until it is certain. Fails if the transaction did not go through, gives nothing once `isOver`. */
+async function successOf({ hash, expires }: Handed, isOver: () => boolean, from = server) {
+  const found = await outcomeOf(hash, BigInt(expires), isOver, from);
+  // The network keeps outcomes for some days. After that, not found says nothing.
+  if (found?.status === rpc.Api.GetTransactionStatus.NOT_FOUND && found.oldestLedgerCloseTime > expires) {
+    throw new Error(TOO_OLD);
+  }
+  if (found && found.status !== rpc.Api.GetTransactionStatus.SUCCESS) throw new Error(NEVER_RAN);
+  return found;
+}
+
+/** The number of the batch that a transaction handed in earlier has opened. */
+export async function openedBy(
+  handed: Handed,
+  isOver: () => boolean,
+  from = server,
+): Promise<bigint | undefined> {
+  const found = await successOf(handed, isOver, from);
+  return found && (scValToNative(found.returnValue!) as bigint);
 }
 
 function sentBy<T>(

@@ -27,6 +27,8 @@ export function action(
   busy: string,
   run: (warn: Warn) => Promise<void>,
   kind: "primary" | "plain" = "plain",
+  /** Work from an earlier visit to finish first. The button stays busy until it is done. */
+  unfinished?: ((warn: Warn) => Promise<void>) | null,
 ): HTMLElement {
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
   const warn: Warn = (text, lookUp) => {
@@ -35,27 +37,21 @@ export function action(
     problem.hidden = false;
     problem.scrollIntoView({ block: "nearest" });
   };
-  const button = h(
-    "button",
-    {
-      type: "button",
-      class: kind,
-      click: async () => {
-        button.setAttribute("disabled", "");
-        button.textContent = busy;
-        problem.hidden = true;
-        try {
-          await run(warn);
-        } catch (error) {
-          warn((error as Error).message, error instanceof UnclearError ? error.url : undefined);
-        } finally {
-          button.removeAttribute("disabled");
-          button.textContent = label;
-        }
-      },
-    },
-    label,
-  );
+  const work = async (task: typeof run, text: string) => {
+    button.setAttribute("disabled", "");
+    button.textContent = text;
+    problem.hidden = true;
+    try {
+      await task(warn);
+    } catch (error) {
+      warn((error as Error).message, error instanceof UnclearError ? error.url : undefined);
+    } finally {
+      button.removeAttribute("disabled");
+      button.textContent = label;
+    }
+  };
+  const button = h("button", { type: "button", class: kind, click: () => void work(run, busy) }, label);
+  if (unfinished) void work(unfinished, "Finding out…");
   return h("div", { class: "action" }, button, problem);
 }
 

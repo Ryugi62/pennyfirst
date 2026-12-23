@@ -1,5 +1,6 @@
 import { Keypair } from "@stellar/stellar-sdk";
 import { fund } from "../src/network.ts";
+import type { Handed } from "../src/contract.ts";
 import type { Kept } from "../src/open.ts";
 import { fromHex, toHex } from "../src/secret.ts";
 
@@ -55,3 +56,19 @@ export function codeFor(hash: Uint8Array): { name: string; code: Uint8Array } | 
   const known = read<Codes>(CODES, {})[toHex(hash)];
   return known ? { name: known.name, code: fromHex(known.code) } : null;
 }
+
+/**
+ * The list this tab sent and has not shown yet, so a reload or a visit to
+ * another page does not lose it. Per tab, because other tabs did not send it,
+ * and per button, because both can be at work.
+ */
+export type From = "demo" | "own";
+const sendingKey = (from: From) => `pennyfirst:sending:${from}`;
+
+export function sending(from: From): Handed | null {
+  const text = sessionStorage.getItem(sendingKey(from));
+  return text ? (JSON.parse(text) as Handed) : null;
+}
+export const keepSending = (from: From, handed: Handed) =>
+  sessionStorage.setItem(sendingKey(from), JSON.stringify(handed));
+export const forgetSending = (from: From) => sessionStorage.removeItem(sendingKey(from));

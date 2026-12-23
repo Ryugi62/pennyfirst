@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { Horizon, Keypair, rpc } from "@stellar/stellar-sdk";
+import { Horizon, Keypair, nativeToScVal, rpc } from "@stellar/stellar-sdk";
 import { BusyError, waitOut } from "./busy.ts";
+import { openedBy } from "./contract.ts";
 import { TestnetRpc, fund, ledgerIsPast, outcomeOf } from "./network.ts";
 
 // These go through the real SDK. Only the wire is replaced, so the answers have
@@ -137,4 +138,30 @@ test("a transaction that can still run is not called lost", async () => {
   network(notFound(999));
   let turns = 0;
   assert.equal(await lookUp(() => ++turns > 3), undefined);
+});
+
+// A list sent before a reload is found again by its hash alone.
+const handed = { hash: HASH, expires: 1_000 };
+const answer = (status: string, oldest = 0) => ({
+  getTransaction: async () => ({
+    status, latestLedgerCloseTime: 5_000, oldestLedgerCloseTime: oldest, returnValue: nativeToScVal(42n, { type: "u64" }),
+  }),
+}) as unknown as TestnetRpc;
+const find = (from: TestnetRpc, isOver = () => false) => openedBy(handed, isOver, from);
+
+test("a list sent before a reload is found by its transaction", async () => {
+  assert.equal(await find(answer("SUCCESS")), 42n);
+});
+
+test("a list that never went through can be sent again", async () => {
+  await assert.rejects(find(answer("NOT_FOUND")), /did not go through/);
+  await assert.rejects(find(answer("FAILED")), /did not go through/);
+});
+
+test("an outcome the network no longer keeps is not called a failure", async () => {
+  await assert.rejects(find(answer("NOT_FOUND", 1_001)), /too long ago/);
+});
+
+test("nothing is said about a list once its page is left", async () => {
+  assert.equal(await find(answer("NOT_FOUND"), () => true), undefined);
 });

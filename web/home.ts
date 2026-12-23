@@ -1,12 +1,12 @@
 import { toUnits } from "../src/amount.ts";
-import { State, UnclearError } from "../src/contract.ts";
+import { State, UnclearError, openedBy } from "../src/contract.ts";
 import { DEMO_TEST_AMOUNT, createDemoWorld } from "../src/demo.ts";
 import { LIST_FORMAT, parseList } from "../src/list.ts";
-import { parseAsset } from "../src/network.ts";
+import { parseAsset, txUrl } from "../src/network.ts";
 import { openBatch } from "../src/open.ts";
 import { preflight } from "../src/preflight.ts";
 import { type Warn, action, h } from "./dom.ts";
-import { keepCodes, organizerKey, rememberKeys } from "./store.ts";
+import { type From, forgetSending, keepCodes, keepSending, organizerKey, rememberKeys, sending } from "./store.ts";
 import { stepList } from "./steps.ts";
 import { headline, track } from "./track.ts";
 
@@ -15,16 +15,45 @@ const DEMO_SECONDS = 600;
 const UNCLEAR =
   "The network stopped answering, so it is not clear whether the money was sent. Do not send it again, even if the transaction page shows no batch number. Keep this page open: it keeps asking, and opens your list as soon as it knows.";
 
+const SENT_EARLIER =
+  "You sent a list just before you left this page. Do not send it again. Your list opens here as soon as the network says what became of it.";
+
 export function homePage(root: HTMLElement): () => void {
   let left = false;
-  const openAndShow: OpenAndShow = async (warn, ...order) => {
-    const sent = await openBatch(...order, keepCodes).catch((error: unknown) => {
-      if (!(error instanceof UnclearError)) throw error;
-      // The button stays busy meanwhile, so nobody pays twice.
-      warn(UNCLEAR, error.url);
-      return error.settle(() => left);
+
+  /** Opens the list once its number is known. Whoever left stays where they are and finds it on coming back. */
+  const show = async (from: From, find: () => Promise<bigint | undefined>) => {
+    try {
+      const id = await find();
+      if (!left && id !== undefined) location.hash = `#/batch/${id}`;
+    } finally {
+      if (!left) forgetSending(from);
+    }
+  };
+
+  const openAndShow: OpenAndShow = (from, warn, ...order) =>
+    show(from, async () => {
+      const sent = await openBatch(...order, keepCodes, (handed) => {
+        // This page may be open anew and telling what became of the last attempt.
+        if (left && sending(from)) throw new Error("This page was left, so the list is not sent again.");
+        keepSending(from, handed);
+      }).catch((error: unknown) => {
+        if (!(error instanceof UnclearError)) throw error;
+        // The button stays busy meanwhile, so nobody pays twice.
+        warn(UNCLEAR, error.url);
+        return error.settle(() => left);
+      });
+      return sent?.value as bigint | undefined;
     });
-    if (sent) location.hash = `#/batch/${sent.value}`;
+
+  const unfinished = (from: From): Unfinished => {
+    const earlier = sending(from);
+    if (!earlier) return null;
+    return async (warn) => {
+      await Promise.resolve(); // the page is in place after this, so the text can come into view
+      warn(SENT_EARLIER, txUrl(earlier.hash));
+      await show(from, () => openedBy(earlier, () => left));
+    };
   };
 
   root.append(
@@ -40,20 +69,21 @@ export function homePage(root: HTMLElement): () => void {
           { class: "lead" },
           "Pennyfirst pays a list of people on Stellar. A contract sends everyone a small test and holds the rest until they say it arrived. Wrong addresses cost you a dollar, not the prize.",
         ),
-        demoButton(openAndShow),
+        demoButton(openAndShow, unfinished("demo")),
       ),
       example(),
     ),
-    ownList(openAndShow),
+    ownList(openAndShow, unfinished("own")),
   );
   return () => void (left = true);
 }
 
-type Order = Parameters<typeof openBatch> extends [...infer Order, unknown?] ? Order : never;
+type Order = Parameters<typeof openBatch> extends [...infer Order, unknown?, unknown?] ? Order : never;
 /** Opens a batch and goes to its page, also when the answer has to be looked up. */
-type OpenAndShow = (warn: Warn, ...order: Order) => Promise<void>;
+type OpenAndShow = (from: From, warn: Warn, ...order: Order) => Promise<void>;
+type Unfinished = ((warn: Warn) => Promise<void>) | null;
 
-function demoButton(openAndShow: OpenAndShow): HTMLElement {
+function demoButton(openAndShow: OpenAndShow, unfinished: Unfinished): HTMLElement {
   const steps = stepList([
     "Create six test accounts",
     "Issue a demo dollar",
@@ -72,7 +102,7 @@ function demoButton(openAndShow: OpenAndShow): HTMLElement {
         steps.rename("Finding out what happened");
         warn(text, lookUp);
       };
-      await openAndShow(unclear, world.organizer, world.asset, world.lines, DEMO_TEST_AMOUNT, DEMO_SECONDS);
+      await openAndShow("demo", unclear, world.organizer, world.asset, world.lines, DEMO_TEST_AMOUNT, DEMO_SECONDS);
     } catch (error) {
       steps.fail();
       throw error;
@@ -81,7 +111,7 @@ function demoButton(openAndShow: OpenAndShow): HTMLElement {
   return h(
     "div",
     { class: "start" },
-    action("Run it with test money", "Setting up…", start, "primary"),
+    action("Run it with test money", "Setting up…", start, "primary", unfinished),
     steps.element,
     note,
   );
@@ -106,7 +136,7 @@ function example(): HTMLElement {
   );
 }
 
-function ownList(openAndShow: OpenAndShow): HTMLElement {
+function ownList(openAndShow: OpenAndShow, unfinished: Unfinished): HTMLElement {
   const field = (label: string, input: HTMLElement, hint?: string) =>
     h("label", {}, h("span", {}, label), input, hint && h("small", {}, hint));
   const list = h("textarea", {
@@ -147,6 +177,7 @@ function ownList(openAndShow: OpenAndShow): HTMLElement {
     const dayCount = Number(days.value);
     if (!(dayCount > 0)) throw new Error("Enter how many days people have to confirm.");
     await openAndShow(
+      "own",
       warn,
       await organizerKey(),
       parseAsset(token.value.trim()),
@@ -180,7 +211,7 @@ function ownList(openAndShow: OpenAndShow): HTMLElement {
         "div",
         { class: "buttons" },
         action("Check addresses", "Checking…", async () => void (await check())),
-        action("Lock the money and send tests", "Sending…", open, "primary"),
+        action("Lock the money and send tests", "Sending…", open, "primary", unfinished),
       ),
       report,
     ),

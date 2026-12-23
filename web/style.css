@@ -136,7 +136,7 @@ button:disabled { opacity: 0.6; cursor: progress; }
 @media (max-width: 39.99rem) {
   .payees .buttons :is(button, a) { font-size: 0.875rem; padding-inline: 0.625rem; white-space: nowrap; }
 }
-.problem { margin-top: 0.5rem; color: var(--stop); font-size: 0.9375rem; max-width: 34rem; }
+.problem { scroll-margin-block: 2rem; margin-top: 0.5rem; color: var(--stop); font-size: 0.9375rem; max-width: 34rem; }
 
 .own { margin-top: 4rem; padding-top: 3rem; border-top: 1px solid var(--line); display: grid; gap: 1.5rem 4rem; align-items: start; }
 @media (min-width: 56rem) { .own { grid-template-columns: 20rem minmax(0, 1fr); } }
