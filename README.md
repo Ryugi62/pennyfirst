@@ -4,7 +4,7 @@
 
 Pennyfirst pays a list of people on Stellar. A Soroban contract locks the whole batch, sends every payee a small test payment, and holds the rest until that payee signs that the test arrived. If an address is wrong, you lose the test at most, not the prize.
 
-- **Try it:** https://ryugi62.github.io/pennyfirst/ (no wallet needed, about 30 seconds)
+- **Try it:** https://ryugi62.github.io/pennyfirst/ (no wallet needed, about 30 seconds). To answer as a payee from a real wallet, see [below](#answer-from-your-own-wallet).
 - **Contract on testnet:** [`CCQHTB5EDME4LAPKKQNCN77CX23ZV6YOEAG3UZFEPU2N5N4BNJB4O7EZ`](https://stellar.expert/explorer/testnet/contract/CCQHTB5EDME4LAPKKQNCN77CX23ZV6YOEAG3UZFEPU2N5N4BNJB4O7EZ)
 
 ![A payout list with one person paid, one waiting to confirm and two bounced tests](docs/batch.png)
@@ -55,7 +55,7 @@ npm run demo
 | Command | What it does |
 | --- | --- |
 | `npm run web` | The web app at http://localhost:5173 |
-| `npm test` | Tests for list parsing, address checks and a busy network |
+| `npm test` | Tests for list parsing, address checks, wallet signatures and a busy network |
 | `cargo test` | Contract tests. Needs Rust 1.91 or later |
 | `npm run cli` | The command line tool, for paying from your own list |
 
@@ -77,6 +77,18 @@ One recorded run on the contract above:
 [Ben confirms](https://stellar.expert/explorer/testnet/tx/c2aa91ed67d2179ccbd71c1a15be321805f842fe7f7cad1d9298055a0ecd985b),
 [Chloe confirms](https://stellar.expert/explorer/testnet/tx/fac5eaf852436c61e2c333c500f39d89ae41f0959682a89dbc511913207f7900),
 [reclaim](https://stellar.expert/explorer/testnet/tx/ab1bd86bcf5f8de25dd8db9da1aaf518c34e6d78bd272b84f4e5abc9aa4211ee).
+
+## Answer from your own wallet
+
+A payee opens their private link, connects Varial (formerly Freighter), Albedo or xBull, and signs to receive the rest. The page checks that it is the right account, and that Varial is on the test network, before it asks for a signature. A request the payee declines sends nothing.
+
+To try it with a testnet account that already exists:
+
+1. On the [web app](https://ryugi62.github.io/pennyfirst/), go to **Try your own list** and enter `Me, G..., 40` with your address. Keep the token as XLM.
+2. Press **Lock the money and send tests**, then **Copy private link**, and open the link.
+3. Connect the wallet that holds that address and say yes.
+
+Payments made this way on the live site: [40 XLM with Albedo, by the steps above](https://stellar.expert/explorer/testnet/tx/dca6f987dc624afe37e18091a467b1da273944457b18ad2a96a3cb6c94ca6328), [the rest of 300 with Varial](https://stellar.expert/explorer/testnet/tx/f05a62ccc8ca140a5e4f545c4a34309df73e532de99d8993cb33cbf5460055bd), and [the rest of 200 with Varial](https://stellar.expert/explorer/testnet/tx/0bb20b611169c61bfeab4e83a5b1514e85630111fd702e4f1268339f73ab76bc) after its owner added the missing token from the same page. We made these with test wallets. xBull was tested on a local build only, and no wallet has been tested on a real phone yet.
 
 ## How it works
 
@@ -140,7 +152,7 @@ STELLAR_SECRET=S... npm run cli -- open payouts.csv --token XLM --days 7
 ## What is not done
 
 - It is not audited and runs on testnet only.
-- The web app does not connect to a wallet. It uses throwaway keys kept in the browser. The command line signs with a testnet key you supply.
+- Only payees can use their own wallet. In the web app, the organizer pays from a throwaway test account kept in the browser. The command line signs with a testnet key you supply.
 - For exchange deposits, confirmation is the payee's word. The chain shows the money reached the exchange, not that the exchange credited it.
 - Names and private links live in the organizer's browser or in the file the command line writes. If they are lost, the money returns to the organizer after the deadline.
 - An organizer cannot fix a wrong address whose test was delivered. They wait for the deadline and take the rest back.
